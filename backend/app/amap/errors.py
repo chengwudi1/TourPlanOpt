@@ -102,6 +102,8 @@ INFOCODES: dict[str, tuple[type[AmapError], str]] = {
     "10020": (AmapRateLimitError, "客户端并发超限（CKQPS），已降低并发"),
     "10021": (AmapRateLimitError, "用户并发超限（CUQPS），已降低并发"),
     "10026": (AmapParamError, "请求非法"),
+    "10044": (AmapQuotaError, "账号维度今日调用配额已用完，明天再试（重试无用）"),
+    "10045": (AmapQuotaError, "账号余额或配额不足，请检查高德控制台"),
     "20000": (AmapParamError, "请求参数非法（多为坐标格式错误）"),
     "20001": (AmapParamError, "缺少必填参数"),
     "20002": (AmapParamError, "请求协议非法"),
@@ -110,6 +112,9 @@ INFOCODES: dict[str, tuple[type[AmapError], str]] = {
         AmapUnreachableError,
         "该点对不可达（步行超 5km / 跨海 / 无路网），已写入负缓存不再重试",
     ),
+    "20801": (AmapUnreachableError, "起点或终点附近无可用路网，已写入负缓存"),
+    "20802": (AmapUnreachableError, "规划路径计算失败（点对不可达），已写入负缓存"),
+    "20803": (AmapUnreachableError, "起点终点距离超限，已写入负缓存"),
 }
 
 OK_INFOCODE = "10000"

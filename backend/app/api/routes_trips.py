@@ -7,6 +7,8 @@ repository functions, so there is one implementation of every mutation.
 
 from __future__ import annotations
 
+from urllib.parse import urlsplit
+
 from fastapi import APIRouter, HTTPException, Query, Request, UploadFile, status
 
 from app.amap.client import fetch_photo_best_effort
@@ -14,7 +16,8 @@ from app.auth.routes_auth import current_user
 from app.config import settings
 from app.db.database import get_db
 from app.db.repositories import (
-    add_place,
+    LimitExceededError,
+    add_place_with_order,
     clamp_trip_days,
     create_trip,
     delete_place,
@@ -23,6 +26,7 @@ from app.db.repositories import (
     get_snapshot,
     get_trip_summaries,
     next_seq,
+    trip_exists,
     update_trip,
     upsert_participant,
 )
@@ -38,7 +42,7 @@ from app.models.domain import (
     TripPatch,
     TripSummaryList,
 )
-from app.uploads import CoverReject, drop_cover_file, save_cover, sweep_covers
+from app.uploads import CoverReject, drop_cover_file_async, save_cover, sweep_covers
 
 router = APIRouter(prefix="/api/trips", tags=["trips"])
 
@@ -62,6 +66,17 @@ def parse_summary_ids(raw: str | None) -> list[str]:
     return list(ordered)
 
 
+def _safe_origin(raw: str | None) -> str | None:
+    if not raw:
+        return None
+    parts = urlsplit(raw.strip())
+    if parts.scheme not in ("http", "https") or not parts.netloc:
+        return None
+    if parts.path not in ("", "/") or parts.query or parts.fragment:
+        return None
+    return f"{parts.scheme}://{parts.netloc}"
+
+
 def share_url(request: Request, trip_id: str) -> str:
     """Built from Origin so the link points at whatever host the user actually typed.
 
@@ -69,9 +84,9 @@ def share_url(request: Request, trip_id: str) -> str:
     it would be 127.0.0.1 -- a link a friend cannot open. Browsers send Origin on every
     POST, so it is the honest base.
     """
-    base = request.headers.get("origin") or str(request.base_url)
-    # 前端挂在 frontend_prefix 下，路径部分必须跟着走，否则发出去的链接只靠那条 301 兜。
-    return f"{base.rstrip('/')}{settings.frontend_prefix}/trip/{trip_id}"
+    base = _safe_origin(request.headers.get("origin")) or str(request.base_url).rstrip("/")
+    prefix = settings.frontend_prefix.rstrip("/")
+    return f"{base}{prefix}/trip/{trip_id}"
 
 
 @router.post("", response_model=TripCreateResult, status_code=status.HTTP_201_CREATED)
@@ -127,10 +142,8 @@ async def read_trip(trip_id: str, request: Request) -> Snapshot:
     return snapshot
 
 
-async def _broadcast_trip_updated(db, trip_id: str, updated: TripOut) -> None:
-    """写完必须朝房间广播一条 `trip_updated`，否则同时开着的行程页会停在旧状态，而且它下次
-    自己发 `trip_update` 时按 LWW 会把刚写下的值盖回去——那边根本不知道有人改过。
-    """
+async def _broadcast_trip_updated_locked(db, trip_id: str, updated: TripOut) -> None:
+    """写完必须朝房间广播一条 `trip_updated`，须在 hub.lock_for(trip_id) 内调用保证顺序。"""
     from app.models.protocol import broadcast_op_frame
     from app.ws.hub import get_hub
 
@@ -156,16 +169,19 @@ async def patch_trip(trip_id: str, body: TripPatch) -> TripOut:
     `exclude_unset` 是必要的：``{"city": null}`` 是一次真实的清空意图，而字段缺席意味着
     「这一项别碰」，两者不能都读成「改成空」。
     """
+    from app.ws.hub import get_hub
+
     patch = body.model_dump(exclude_unset=True)
     if not patch:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "没有要修改的内容")
     db = get_db()
-    if await db.fetch_one("SELECT id FROM trips WHERE id = ?", (trip_id,)) is None:
-        raise HTTPException(status.HTTP_404_NOT_FOUND, "这份行程不存在，可能已被删除")
-    updated = await update_trip(db, trip_id, patch)
-    if updated is None:
-        raise HTTPException(status.HTTP_400_BAD_REQUEST, "提交的内容无效")
-    await _broadcast_trip_updated(db, trip_id, updated)
+    async with get_hub().lock_for(trip_id):
+        if not await trip_exists(db, trip_id):
+            raise HTTPException(status.HTTP_404_NOT_FOUND, "这份行程不存在，可能已被删除")
+        updated = await update_trip(db, trip_id, patch)
+        if updated is None:
+            raise HTTPException(status.HTTP_400_BAD_REQUEST, "提交的内容无效")
+        await _broadcast_trip_updated_locked(db, trip_id, updated)
     return updated
 
 
@@ -177,8 +193,10 @@ async def upload_cover(trip_id: str, file: UploadFile) -> TripOut:
     状态，而失败的那一次没人负责回收。被换下的旧图由 `update_trip` 在写库成功后删（三个
     写入口共用那一处）；这里只负责本次上传自己写出来、却没能落库的那一个。
     """
+    from app.ws.hub import get_hub
+
     db = get_db()
-    if await db.fetch_one("SELECT id FROM trips WHERE id = ?", (trip_id,)) is None:
+    if not await trip_exists(db, trip_id):
         raise HTTPException(status.HTTP_404_NOT_FOUND, "这份行程不存在，可能已被删除")
     limit_mb = settings.cover_max_bytes // (1024 * 1024)
     # 先按上限收口再读：裸 ``await file.read()`` 会把整个请求体拉进内存，一张 1 GB 的图
@@ -204,19 +222,20 @@ async def upload_cover(trip_id: str, file: UploadFile) -> TripOut:
             "id": (status.HTTP_404_NOT_FOUND, "这份行程不存在，可能已被删除"),
         }[exc.kind]
         raise HTTPException(code, message) from exc
-    updated = await update_trip(db, trip_id, {"cover_url": url})
-    if updated is None:
-        # 走到这里 patch 一定合法（值是自己刚生成的 /uploads/ 路径），留这一手只为不静默吞掉失败。
-        drop_cover_file(url, trip_id)
-        raise HTTPException(status.HTTP_400_BAD_REQUEST, "提交的内容无效")
+    async with get_hub().lock_for(trip_id):
+        updated = await update_trip(db, trip_id, {"cover_url": url})
+        if updated is None:
+            # 走到这里 patch 一定合法（值为自生成的 /uploads/），留这一手只为不静默吞错。
+            await drop_cover_file_async(url, trip_id)
+            raise HTTPException(status.HTTP_400_BAD_REQUEST, "提交的内容无效")
+        await _broadcast_trip_updated_locked(db, trip_id, updated)
     await sweep_covers(trip_id, url)
-    await _broadcast_trip_updated(db, trip_id, updated)
     return updated
 
 
 @router.post("/{trip_id}/participants", response_model=ParticipantOut)
 async def register_participant(trip_id: str, body: ParticipantUpsert) -> ParticipantOut:
-    if await get_snapshot(get_db(), trip_id) is None:
+    if not await trip_exists(get_db(), trip_id):
         raise HTTPException(status.HTTP_404_NOT_FOUND, "这份行程不存在，可能已被删除")
     return await upsert_participant(
         get_db(), trip_id, body.client_id, body.name.strip(), body.color
@@ -229,30 +248,70 @@ async def register_participant(trip_id: str, body: ParticipantUpsert) -> Partici
     status_code=status.HTTP_201_CREATED,
 )
 async def add_place_endpoint(trip_id: str, day_id: str, body: PlaceCreate) -> PlaceOut:
-    # 路由里的 trip_id 是归属面，不是装饰：day 必须落在这份行程里，否则一个手改的
-    # URL 就能把地点种进别人的天（WS 那条路已经这么查了，两条路同一把尺子）。
-    day = await get_day(get_db(), day_id)
+    from app.models.protocol import broadcast_op_frame
+    from app.ws.hub import get_hub
+    from app.ws.ops import _retimeline
+
+    db = get_db()
+    day = await get_day(db, day_id)
     if day is None or day.trip_id != trip_id:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "这一天不存在，可能已被删除")
-    # 与 WS 路径同一套照片补抓：搜索联想不带图，落库前用 POI id 换一张。
     if not body.photo_url and body.amap_poi_id:
         body = body.model_copy(
             update={"photo_url": await fetch_photo_best_effort(body.amap_poi_id)}
         )
-    place = await add_place(get_db(), day_id, body)
-    if place is None:
-        raise HTTPException(status.HTTP_404_NOT_FOUND, "这一天不存在，可能已被删除")
+    hub_mgr = get_hub()
+    async with hub_mgr.lock_for(trip_id):
+        try:
+            added = await add_place_with_order(db, day_id, body)
+        except LimitExceededError as exc:
+            raise HTTPException(status.HTTP_400_BAD_REQUEST, str(exc)) from exc
+        if added is None:
+            raise HTTPException(status.HTTP_404_NOT_FOUND, "这一天不存在，可能已被删除")
+        place, place_ids = added
+        room = hub_mgr.peek(trip_id)
+        if room is not None:
+            seq = await next_seq(db, trip_id)
+            room.broadcast(
+                broadcast_op_frame(
+                    seq,
+                    "place_added",
+                    origin=body.added_by or "server",
+                    op_id=f"rest-add-{place.id}",
+                    data={"place": place.model_dump(), "day_id": day_id, "place_ids": place_ids},
+                )
+            )
+            await _retimeline(room, db, trip_id, [day_id])
     return place
 
 
 @router.delete("/{trip_id}/places/{place_id}")
 async def delete_place_endpoint(trip_id: str, place_id: str) -> dict:
-    # 同上：place 必须先证明它属于这份行程，再谈删。
-    place = await get_place(get_db(), place_id)
-    if place is None or place.trip_id != trip_id:
-        raise HTTPException(status.HTTP_404_NOT_FOUND, "这个地点不存在，可能已被删除")
-    result = await delete_place(get_db(), place_id)
-    if result is None:
-        raise HTTPException(status.HTTP_404_NOT_FOUND, "这个地点不存在，可能已被删除")
-    day_id, place_ids = result
+    from app.models.protocol import broadcast_op_frame
+    from app.ws.hub import get_hub
+    from app.ws.ops import _retimeline
+
+    db = get_db()
+    hub_mgr = get_hub()
+    async with hub_mgr.lock_for(trip_id):
+        place = await get_place(db, place_id)
+        if place is None or place.trip_id != trip_id:
+            raise HTTPException(status.HTTP_404_NOT_FOUND, "这个地点不存在，可能已被删除")
+        result = await delete_place(db, place_id)
+        if result is None:
+            raise HTTPException(status.HTTP_404_NOT_FOUND, "这个地点不存在，可能已被删除")
+        day_id, place_ids = result
+        room = hub_mgr.peek(trip_id)
+        if room is not None:
+            seq = await next_seq(db, trip_id)
+            room.broadcast(
+                broadcast_op_frame(
+                    seq,
+                    "place_deleted",
+                    origin="server",
+                    op_id=f"rest-del-{place_id}-{seq}",
+                    data={"place_id": place_id, "day_id": day_id, "place_ids": place_ids},
+                )
+            )
+            await _retimeline(room, db, trip_id, [day_id])
     return {"place_id": place_id, "day_id": day_id, "place_ids": place_ids}

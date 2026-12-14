@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import logging
 import time
+from collections import OrderedDict
 
 from fastapi import APIRouter, HTTPException, Request, UploadFile, status
 
@@ -29,16 +30,17 @@ from app.assistant.service import parse_utterance
 from app.assistant.speech import AsrError, asr_label, asr_ready, transcribe
 from app.config import settings
 from app.db.database import get_db
-from app.db.repositories import get_snapshot
+from app.db.repositories import get_snapshot, trip_exists
 
 logger = logging.getLogger("tourplan.assistant")
 
 router = APIRouter(prefix="/api", tags=["assistant"])
 
-# 每个行程一个滑动窗口。10 次/分钟够真人说话，挡得住按键级风暴。
+# 每个行程一个滑动窗口，采用有界 OrderedDict 避免假 trip_id 造成内存膨胀与 O(N) 扫描。
 _RATE_CALLS = 10
 _RATE_WINDOW_S = 60.0
-_buckets: dict[str, list[float]] = {}
+_MAX_BUCKETS = 2000
+_buckets: OrderedDict[str, list[float]] = OrderedDict()
 
 
 def _allow(trip_id: str) -> bool:
@@ -46,13 +48,13 @@ def _allow(trip_id: str) -> bool:
     hits = [t for t in _buckets.get(trip_id, []) if now - t < _RATE_WINDOW_S]
     if len(hits) >= _RATE_CALLS:
         _buckets[trip_id] = hits
+        _buckets.move_to_end(trip_id)
         return False
     hits.append(now)
     _buckets[trip_id] = hits
-    if len(_buckets) > 500:
-        # 窗口里已经没有记录的行程直接删掉：这个桶是进程内的，不能只增不减。
-        for stale in [k for k, v in _buckets.items() if now - v[-1] >= _RATE_WINDOW_S]:
-            _buckets.pop(stale, None)
+    _buckets.move_to_end(trip_id)
+    while len(_buckets) > _MAX_BUCKETS:
+        _buckets.popitem(last=False)
     return True
 
 
@@ -82,13 +84,17 @@ async def assistant_parse(trip_id: str, body: AssistantRequest, request: Request
     text = body.text.strip()
     if not text:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "要说点什么才能解析")
+    # 先做轻量主键存在性校验，再写入限流桶，防随机假 trip_id 撑爆限流桶
+    db = get_db()
+    if not await trip_exists(db, trip_id):
+        raise HTTPException(status.HTTP_404_NOT_FOUND, f"没有行程 {trip_id}")
     if not _allow(trip_id):
         raise HTTPException(
             status.HTTP_429_TOO_MANY_REQUESTS,
             f"说话太快了，每个行程每分钟最多 {_RATE_CALLS} 次解析",
         )
 
-    snapshot = await get_snapshot(get_db(), trip_id)
+    snapshot = await get_snapshot(db, trip_id)
     if snapshot is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, f"没有行程 {trip_id}")
 
@@ -125,16 +131,14 @@ async def assistant_speech(trip_id: str, file: UploadFile) -> SpeechReply:
     行程，不认行程的上传口就是一个匿名文件托管服务；MIME 与大小在读取时判，先只读
     ``max+1`` 字节，超了直接拒，不把整份大包吸进内存。
     """
-    # speech 单独一个桶：一次说话 = 一次转写 + 一次解析，共用一个窗口会自己把自己限死。
+    # 先做轻量存在性校验再扣限流桶，无需拉整套 8 表全快照
+    if not await trip_exists(get_db(), trip_id):
+        raise HTTPException(status.HTTP_404_NOT_FOUND, f"没有行程 {trip_id}")
     if not _allow(f"speech:{trip_id}"):
         raise HTTPException(
             status.HTTP_429_TOO_MANY_REQUESTS,
             f"说得太快了，每个行程每分钟最多 {_RATE_CALLS} 次转写",
         )
-
-    snapshot = await get_snapshot(get_db(), trip_id)
-    if snapshot is None:
-        raise HTTPException(status.HTTP_404_NOT_FOUND, f"没有行程 {trip_id}")
 
     mime = (file.content_type or "").split(";")[0].strip().lower()
     if not mime.startswith("audio/"):

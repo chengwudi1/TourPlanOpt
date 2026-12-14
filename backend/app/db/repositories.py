@@ -34,9 +34,20 @@ from app.models.domain import (
     TripStatus,
     TripSummary,
 )
-from app.uploads import drop_cover_file
+from app.uploads import drop_cover_file_async
 from app.util.ids import new_id
 from app.util.timefmt import clamp_min, now_iso
+
+
+class LimitExceededError(ValueError):
+    """每行程实体数达到硬上限时抛出，防止无界膨胀与快照 DoS。"""
+
+
+MAX_PLACES_PER_DAY = 80
+MAX_STASH_PER_TRIP = 300
+MAX_CHECKLIST_PER_TRIP = 300
+MAX_EXPENSES_PER_TRIP = 1000
+MAX_PLACE_TIME_MIN = 2 * 24 * 60  # 容许跨午夜到次日 24:00（2880），拦负数与极端值
 
 
 @dataclass(frozen=True, slots=True)
@@ -178,7 +189,12 @@ async def get_snapshot(db: Database, trip_id: str) -> Snapshot | None:
             messages=[MessageOut.model_validate(dict(r)) for r in message_rows],
         )
 
-    return await db.run(_load)
+    return await db.read(_load)
+
+
+async def trip_exists(db: Database, trip_id: str) -> bool:
+    row = await db.fetch_one("SELECT 1 FROM trips WHERE id = ?", (trip_id,))
+    return row is not None
 
 
 async def get_trip_summaries(db: Database, trip_ids: Sequence[str]) -> list[TripSummary]:
@@ -239,7 +255,7 @@ async def get_trip_summaries(db: Database, trip_ids: Sequence[str]) -> list[Trip
             by_id[item["id"]] = TripSummary.model_validate(item)
         return [by_id[trip_id] for trip_id in trip_ids if trip_id in by_id]
 
-    return await db.run(_load)
+    return await db.read(_load)
 
 
 async def next_seq(db: Database, trip_id: str) -> int:
@@ -294,17 +310,21 @@ async def upsert_participant(
 # -- places ------------------------------------------------------------------------
 
 
-async def add_place(db: Database, day_id: str, payload: PlaceCreate) -> PlaceOut | None:
-    """Insert a place, keeping sort_index dense. Returns None if the day does not exist."""
+async def add_place_with_order(
+    db: Database, day_id: str, payload: PlaceCreate
+) -> tuple[PlaceOut, list[str]] | None:
+    """单事务插入地点并返回 (新地点, 权威有序 id 列表)，避免插入与重查顺序拆成两事务。"""
     place_id = new_id()
     now = now_iso()
 
-    def _insert(conn: sqlite3.Connection) -> dict | None:
+    def _insert(conn: sqlite3.Connection) -> tuple[dict, list[str]] | None:
         day_row = conn.execute("SELECT trip_id FROM days WHERE id = ?", (day_id,)).fetchone()
         if day_row is None:
             return None
 
         ordered = _ordered_ids(conn, day_id)
+        if len(ordered) >= MAX_PLACES_PER_DAY:
+            raise LimitExceededError(f"单天最多添加 {MAX_PLACES_PER_DAY} 个地点")
         position = len(ordered)
         if payload.position is not None:
             # 绝对下标优先：撤销删除要回到原位，而排在第一位的地点没有 after_place_id 可指。
@@ -339,10 +359,40 @@ async def add_place(db: Database, day_id: str, payload: PlaceCreate) -> PlaceOut
             ),
         )
         row = conn.execute("SELECT * FROM places WHERE id = ?", (place_id,)).fetchone()
-        return dict(row)
+        return dict(row), ordered
 
-    row = await db.run(_insert)
-    return PlaceOut.model_validate(row) if row is not None else None
+    res = await db.run(_insert)
+    if res is None:
+        return None
+    row, ordered = res
+    return PlaceOut.model_validate(row), ordered
+
+
+async def add_place(db: Database, day_id: str, payload: PlaceCreate) -> PlaceOut | None:
+    """Insert a place, keeping sort_index dense. Returns None if the day does not exist."""
+    res = await add_place_with_order(db, day_id, payload)
+    return res[0] if res is not None else None
+
+
+def _clear_day_anchors_for_place(conn: sqlite3.Connection, day_id: str, place_id: str) -> None:
+    """地点被删除或跨天移出后，同步清空该天指向它的起点/终点锚，消除悬空外键。"""
+    row = conn.execute(
+        "SELECT start_place_id, end_place_id FROM days WHERE id = ?", (day_id,)
+    ).fetchone()
+    if row is None:
+        return
+    clear_start = row["start_place_id"] == place_id
+    clear_end = row["end_place_id"] == place_id
+    if not (clear_start or clear_end):
+        return
+    conn.execute(
+        """UPDATE days
+           SET start_place_id = CASE WHEN start_place_id = ? THEN NULL ELSE start_place_id END,
+               end_place_id   = CASE WHEN end_place_id   = ? THEN NULL ELSE end_place_id   END,
+               rev = rev + 1
+           WHERE id = ?""",
+        (place_id, place_id, day_id),
+    )
 
 
 async def delete_place(db: Database, place_id: str) -> tuple[str, list[str]] | None:
@@ -354,6 +404,7 @@ async def delete_place(db: Database, place_id: str) -> tuple[str, list[str]] | N
             return None
         day_id = row["day_id"]
         conn.execute("DELETE FROM places WHERE id = ?", (place_id,))
+        _clear_day_anchors_for_place(conn, day_id, place_id)
         ordered = _ordered_ids(conn, day_id)
         _renumber(conn, day_id, ordered)
         return day_id, ordered
@@ -380,7 +431,7 @@ async def reorder_day(db: Database, day_id: str, place_ids: Sequence[str]) -> Re
 
 
 async def place_ids_for_day(db: Database, day_id: str) -> list[str]:
-    return await db.run(_ordered_ids, day_id)
+    return await db.read(_ordered_ids, day_id)
 
 
 async def get_place(db: Database, place_id: str) -> PlaceOut | None:
@@ -390,7 +441,7 @@ async def get_place(db: Database, place_id: str) -> PlaceOut | None:
 
 async def get_db_places(db: Database, day_id: str) -> list[PlaceOut]:
     """A day's places in authoritative order."""
-    rows = await db.run(
+    rows = await db.read(
         lambda conn: conn.execute(
             "SELECT * FROM places WHERE day_id = ? ORDER BY sort_index", (day_id,)
         ).fetchall()
@@ -419,8 +470,11 @@ async def move_place(
         if place_id in old_order:
             old_order.remove(place_id)
         _renumber(conn, old_day_id, old_order)
+        _clear_day_anchors_for_place(conn, old_day_id, place_id)
 
         new_order = _ordered_ids(conn, to_day_id)
+        if len(new_order) >= MAX_PLACES_PER_DAY:
+            raise LimitExceededError(f"单天最多添加 {MAX_PLACES_PER_DAY} 个地点")
         new_order.append(place_id)
         _renumber(conn, to_day_id, new_order)
 
@@ -464,10 +518,48 @@ async def persist_schedule(
 # payload dict, never by re-typing a fixed struct.
 
 
+def _strict_int(value: object) -> int:
+    if isinstance(value, bool):
+        raise ValueError("bool_not_int")
+    num = int(value)  # type: ignore[arg-type]
+    if not (-(1 << 62) <= num <= (1 << 62)):
+        raise ValueError("int_overflow")
+    return num
+
+
 def _coerce_int(value: object) -> int | None:
     if value is None:
         return None
-    return int(value)  # type: ignore[arg-type]
+    return _strict_int(value)
+
+
+def _coerce_place_time(value: object) -> int | None:
+    if value is None:
+        return None
+    num = _strict_int(value)
+    if not (0 <= num <= MAX_PLACE_TIME_MIN):
+        raise ValueError("time_out_of_range")
+    return num
+
+
+def _coerce_day_time(value: object) -> int | None:
+    if value is None:
+        return None
+    num = _strict_int(value)
+    if not (0 <= num < 24 * 60):
+        raise ValueError("day_start_min_out_of_range")
+    return num
+
+
+def _coerce_anchor_id(value: object) -> str | None:
+    if value is None:
+        return None
+    text = str(value).strip()
+    if not text:
+        return None
+    if len(text) > 40:
+        raise ValueError("anchor_id_too_long")
+    return text
 
 
 def _text(value: object) -> str:
@@ -514,15 +606,15 @@ def _coerce_day_start_min(value: object) -> int:
     """行程起始时刻 NOT NULL 且必须落在一天之内：null 不是合法的清空意图，越界夹回边缘。"""
     if value is None:
         raise ValueError("day_start_min 不能是 null")
-    return clamp_min(int(value))  # type: ignore[arg-type]
+    return clamp_min(_strict_int(value))
 
 
 PLACE_PATCH_FIELDS: dict[str, Callable[[object], object]] = {
     "name": _bounded_text(120),
     "address": _bounded_text(300),
-    "duration_min": _coerce_int,
-    "start_min": _coerce_int,
-    "user_start_min": _coerce_int,
+    "duration_min": _strict_int,
+    "start_min": _coerce_place_time,
+    "user_start_min": _coerce_place_time,
     "note": _bounded_text(2000),
     "locked": lambda v: 1 if v else 0,
     "status": str,
@@ -531,10 +623,10 @@ PLACE_PATCH_FIELDS: dict[str, Callable[[object], object]] = {
 DAY_PATCH_FIELDS: dict[str, Callable[[object], object]] = {
     "title": _bounded_text(120),
     "date": _coerce_day_date,
-    "start_min": _coerce_int,
+    "start_min": _coerce_day_time,
     "travel_mode": lambda v: str(v) if v is not None else None,
-    "start_place_id": lambda v: str(v) if v is not None else None,
-    "end_place_id": lambda v: str(v) if v is not None else None,
+    "start_place_id": _coerce_anchor_id,
+    "end_place_id": _coerce_anchor_id,
 }
 
 MAX_BUDGET_CENTS = 1_000_000_000  # ¥10,000,000：够一段真实的团队旅行，又挡得住手滑多打几个 0
@@ -544,7 +636,7 @@ def _coerce_budget_cents(value: object) -> int:
     """预算只许是非负整数。负数与 None 都当作「清空」= 0，超大值夹住而不是报错。"""
     if value is None:
         return 0
-    return max(0, min(int(value), MAX_BUDGET_CENTS))  # type: ignore[arg-type]
+    return max(0, min(_strict_int(value), MAX_BUDGET_CENTS))
 
 
 def _coerce_cover_url(value: object) -> str:
@@ -626,7 +718,7 @@ def _patch_assignments(
         try:
             columns.append(str(key))
             values.append(coerce(value))
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             return None
     return columns, values
 
@@ -637,13 +729,23 @@ def _validate_patched_place(patch: dict[str, object]) -> str | None:
     ``status`` 这里连 null 一起拒：那列只有 confirmed / pending 两档，没有「空」这一档，
     放 null 过去只会在 CHECK 上撞出一个 IntegrityError。
     """
+    if "name" in patch:
+        raw_name = patch["name"]
+        if raw_name is None or not str(raw_name).strip():
+            return "bad_name"
     if "status" in patch:
         status = patch["status"]
         if status is None or str(status) not in ("confirmed", "pending"):
             return "bad_status"
     if "duration_min" in patch:
         duration = patch["duration_min"]
-        if duration is not None and not (0 <= int(duration) <= 24 * 60):  # type: ignore[arg-type]
+        if duration is None or isinstance(duration, bool):
+            return "bad_duration"
+        try:
+            dur_val = _strict_int(duration)
+        except (TypeError, ValueError, OverflowError):
+            return "bad_duration"
+        if not (0 <= dur_val <= 24 * 60):
             return "bad_duration"
     return None
 
@@ -689,11 +791,14 @@ async def create_day(
         trip_row = conn.execute("SELECT id FROM trips WHERE id = ?", (trip_id,)).fetchone()
         if trip_row is None:
             return None
-        row = conn.execute(
-            "SELECT COALESCE(MAX(day_index), -1) AS max_index FROM days WHERE trip_id = ?",
+        cnt_row = conn.execute(
+            "SELECT COUNT(*) AS cnt, COALESCE(MAX(day_index), -1) AS max_index "
+            "FROM days WHERE trip_id = ?",
             (trip_id,),
         ).fetchone()
-        day_index = int(row["max_index"]) + 1
+        if int(cnt_row["cnt"]) >= MAX_TRIP_DAYS:
+            raise LimitExceededError(f"单次行程最多支持 {MAX_TRIP_DAYS} 天")
+        day_index = int(cnt_row["max_index"]) + 1
         day_id = new_id()
         conn.execute(
             "INSERT INTO days (id, trip_id, day_index, date, title, rev) VALUES (?, ?, ?, ?, ?, 1)",
@@ -717,6 +822,17 @@ async def update_day(db: Database, day_id: str, patch: dict[str, object]) -> Day
         if assignments is None:
             return None
         columns, values = assignments
+        # 非空起终点锚必须真实属于这一天，防止写入幽灵/临时/跨行程 ID
+        for col_name in ("start_place_id", "end_place_id"):
+            if col_name in columns:
+                anchor = values[columns.index(col_name)]
+                if anchor is not None:
+                    exists = conn.execute(
+                        "SELECT 1 FROM places WHERE id = ? AND day_id = ?",
+                        (anchor, day_id),
+                    ).fetchone()
+                    if exists is None:
+                        return None
         sets = ", ".join(f"{col} = ?" for col in columns)
         conn.execute(f"UPDATE days SET {sets}, rev = rev + 1 WHERE id = ?", [*values, day_id])
         return dict(conn.execute("SELECT * FROM days WHERE id = ?", (day_id,)).fetchone())
@@ -751,7 +867,7 @@ async def update_trip(db: Database, trip_id: str, patch: dict[str, object]) -> T
 
     row, stale = await db.run(_update)
     if stale:
-        drop_cover_file(stale, trip_id)
+        await drop_cover_file_async(stale, trip_id)
     return TripOut.model_validate(row) if row is not None else None
 
 
@@ -760,7 +876,9 @@ async def delete_day(db: Database, trip_id: str, day_id: str) -> bool:
     -- days with content must go through place_delete first (no silent data loss)."""
 
     def _delete(conn: sqlite3.Connection) -> bool:
-        day = conn.execute("SELECT id FROM days WHERE id = ?", (day_id,)).fetchone()
+        day = conn.execute(
+            "SELECT id FROM days WHERE id = ? AND trip_id = ?", (day_id, trip_id)
+        ).fetchone()
         if day is None:
             return False
         has_places = conn.execute(
@@ -774,7 +892,7 @@ async def delete_day(db: Database, trip_id: str, day_id: str) -> bool:
         ).fetchone()
         if remaining is None:
             return False  # 最后一天不可删
-        conn.execute("DELETE FROM days WHERE id = ?", (day_id,))
+        conn.execute("DELETE FROM days WHERE id = ? AND trip_id = ?", (day_id, trip_id))
         return True
 
     return await db.run(_delete)
@@ -798,6 +916,11 @@ async def stash_add(
     item_id = new_id()
 
     def _insert(conn: sqlite3.Connection) -> dict:
+        cnt = conn.execute(
+            "SELECT COUNT(*) AS c FROM stash WHERE trip_id = ?", (trip_id,)
+        ).fetchone()["c"]
+        if int(cnt) >= MAX_STASH_PER_TRIP:
+            raise LimitExceededError(f"想去清单最多添加 {MAX_STASH_PER_TRIP} 条")
         conn.execute(
             """INSERT INTO stash (id, trip_id, name, address, lng, lat, amap_poi_id,
                                   added_by, photo_url, created_at)
@@ -844,29 +967,26 @@ def _clean_texts(texts: Sequence[object]) -> list[str]:
     return out
 
 
-async def checklist_add(
+async def checklist_add_with_order(
     db: Database, trip_id: str, texts: Sequence[object], added_by: str = ""
-) -> list[ChecklistItemOut]:
-    """Append a batch of items, skipping texts this trip already carries.
-
-    Returns the rows actually inserted -- possibly none, which is a legitimate result
-    (「一键补全」 pressed twice must not produce a second screen of duplicates) and must
-    not be reported as an error.
-    """
+) -> tuple[list[ChecklistItemOut], list[str]]:
+    """单事务追加清单项并返回 (新插入行, 全量权威顺序)。"""
     batch = _clean_texts(texts)
 
-    def _insert(conn: sqlite3.Connection) -> list[dict]:
+    def _insert(conn: sqlite3.Connection) -> tuple[list[dict], list[str]]:
+        existing_rows = conn.execute(
+            "SELECT id, text FROM checklist_items WHERE trip_id = ? ORDER BY sort_index",
+            (trip_id,),
+        ).fetchall()
+        existing_ids = [str(r["id"]) for r in existing_rows]
         if not batch:
-            return []
-        existing = {
-            str(row["text"])
-            for row in conn.execute(
-                "SELECT text FROM checklist_items WHERE trip_id = ?", (trip_id,)
-            ).fetchall()
-        }
+            return [], existing_ids
+        existing = {str(r["text"]) for r in existing_rows}
         todo = [text for text in batch if text not in existing]
         if not todo:
-            return []
+            return [], existing_ids
+        if len(existing_rows) + len(todo) > MAX_CHECKLIST_PER_TRIP:
+            raise LimitExceededError(f"出行清单最多添加 {MAX_CHECKLIST_PER_TRIP} 条")
         base_row = conn.execute(
             "SELECT COALESCE(MAX(sort_index), -1) AS m FROM checklist_items WHERE trip_id = ?",
             (trip_id,),
@@ -885,10 +1005,19 @@ async def checklist_add(
             tuple(ids),
         ).fetchall()
         order = {text: i for i, text in enumerate(todo)}
-        return sorted((dict(r) for r in rows), key=lambda r: order.get(r["text"], 0))
+        inserted_sorted = sorted((dict(r) for r in rows), key=lambda r: order.get(r["text"], 0))
+        return inserted_sorted, [*existing_ids, *ids]
 
-    inserted = await db.run(_insert)
-    return [ChecklistItemOut.model_validate(row) for row in inserted]
+    inserted, order_ids = await db.run(_insert)
+    return [ChecklistItemOut.model_validate(row) for row in inserted], order_ids
+
+
+async def checklist_add(
+    db: Database, trip_id: str, texts: Sequence[object], added_by: str = ""
+) -> list[ChecklistItemOut]:
+    """Append a batch of items, skipping texts this trip already carries."""
+    items, _ = await checklist_add_with_order(db, trip_id, texts, added_by)
+    return items
 
 
 async def checklist_ids(db: Database, trip_id: str) -> list[str]:
@@ -944,25 +1073,23 @@ async def delete_checklist(db: Database, trip_id: str, item_id: str) -> bool:
 async def reorder_checklist(
     db: Database, trip_id: str, item_ids: Sequence[str]
 ) -> ReorderResult:
-    """Permutation guard identical to `reorder_day`: the array must be exactly the current
-    id set. Index deltas under two people dragging at once diverge forever.
-
-    `ReorderResult.place_ids` here carries checklist item ids -- the field is the
-    authoritative order, whatever kind of row is being ordered.
-    """
-    current = await checklist_ids(db, trip_id)
+    """单事务排列校验 + 重编号，避免与并发增删产生次序错乱。"""
     wanted = [str(i) for i in item_ids]
-    if sorted(wanted) != sorted(current) or len(set(wanted)) != len(wanted):
-        return ReorderResult(ok=False, place_ids=current)
 
-    def _apply(conn: sqlite3.Connection) -> None:
+    def _apply(conn: sqlite3.Connection) -> ReorderResult:
+        rows = conn.execute(
+            "SELECT id FROM checklist_items WHERE trip_id = ? ORDER BY sort_index", (trip_id,)
+        ).fetchall()
+        current = [str(r["id"]) for r in rows]
+        if sorted(wanted) != sorted(current) or len(set(wanted)) != len(wanted):
+            return ReorderResult(ok=False, place_ids=current)
         conn.executemany(
             "UPDATE checklist_items SET sort_index = ? WHERE id = ? AND trip_id = ?",
             [(index, item_id, trip_id) for index, item_id in enumerate(wanted)],
         )
+        return ReorderResult(ok=True, place_ids=wanted)
 
-    await db.run(_apply)
-    return ReorderResult(ok=True, place_ids=wanted)
+    return await db.run(_apply)
 
 
 # -- expenses（费用与 AA）-----------------------------------------------------------------
@@ -985,7 +1112,7 @@ def clean_split_ids(value: object, limit: int | None = EXPENSE_SPLIT_LIMIT) -> l
         return []
     out: list[str] = []
     for raw in value:
-        client_id = str(raw).strip()
+        client_id = str(raw).strip()[:64]
         if client_id and client_id not in out:
             out.append(client_id)
         if limit is not None and len(out) >= limit:
@@ -1008,6 +1135,11 @@ async def expense_add(db: Database, trip_id: str, payload: ExpenseCreate) -> Exp
     now = now_iso()
 
     def _insert(conn: sqlite3.Connection) -> dict:
+        cnt = conn.execute(
+            "SELECT COUNT(*) AS c FROM expenses WHERE trip_id = ?", (trip_id,)
+        ).fetchone()["c"]
+        if int(cnt) >= MAX_EXPENSES_PER_TRIP:
+            raise LimitExceededError(f"单次行程最多记录 {MAX_EXPENSES_PER_TRIP} 笔开销")
         conn.execute(
             """INSERT INTO expenses
                    (id, trip_id, title, amount_cents, category, paid_by, paid_by_name,

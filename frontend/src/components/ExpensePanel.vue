@@ -467,17 +467,17 @@ function drop(expense: Expense) {
   display: flex;
   flex: 0 0 84px;
   align-items: center;
-  /* 与全局 .input 同一口井（F 的 .inp）：玻璃底 + 白描边。 */
-  background: var(--glass);
-  border: 1px solid var(--glass-border);
+  background: var(--surface);
+  border: 1px solid var(--hairline);
   border-radius: var(--radius-sm);
-  box-shadow: var(--edge);
+  transition:
+    border-color var(--dur-fast) var(--ease),
+    box-shadow var(--dur-fast) var(--ease);
 }
 
-/* 焦点归 accent，不归 ember：陶土一律不承担「可交互」的暗示，否则两个强调色抢同一层注意力。 */
 .exp__amount:focus-within {
-  border-color: var(--accent);
-  box-shadow: 0 0 0 3px var(--accent-soft), var(--edge);
+  border-color: var(--text);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--text) 10%, transparent);
 }
 
 .exp__yuan {

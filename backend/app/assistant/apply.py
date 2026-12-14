@@ -95,7 +95,7 @@ async def apply_intents(resolver: Resolver, intents: list[Intent]) -> Resolved:
     seen_adds: set[tuple[str, str]] = set()
     state = _State(out, seen_adds)
 
-    for intent in intents:
+    for intent in intents[:40]:
         if len(out.actions) >= settings.assistant_max_actions:
             limit = settings.assistant_max_actions
             out.warnings.append(f"一条消息里最多处理 {limit} 项改动，其余已忽略")
@@ -162,6 +162,11 @@ async def _add_place(resolver: Resolver, intent: Intent, st: _State) -> None:
         day_id, why = (anchored, None) if anchored else resolver.resolve_day("")
     if not st.ask(day_id, why) or day_id is None:
         return
+    if after_id and resolver.day_of_place(after_id) != day_id:
+        st.out.warnings.append(
+            f"「{_clean(intent.after, 30)}」不在 {resolver.day_label(day_id)}，新地点将排在末尾"
+        )
+        after_id = None
     err, poi = await resolver.lookup_poi(query)
     if poi is None:
         st.out.warnings.append(err or f"「{query}」没有找到匹配地点")
@@ -241,7 +246,8 @@ async def _update_place(resolver: Resolver, intent: Intent, st: _State) -> None:
         note = f"{note}｜期望 {fmt_clock(clock)} 到达".strip("｜")
         st.warn_clock()
     if note:
-        patch["note"] = (f"{place.note}｜{note}" if place.note else note)[:200]
+        # 对齐 PlaceCreate.note 2000 字上限，避免追加一句话把已有超过 200 字的老备注砍断
+        patch["note"] = (f"{place.note}｜{note}" if place.note else note)[:2000]
 
     patch = {k: v for k, v in patch.items() if k in PLACE_PATCH_KEYS}
     if not patch:
@@ -324,7 +330,7 @@ async def _add_day(resolver: Resolver, intent: Intent, st: _State) -> None:
 async def _add_checklist(resolver: Resolver, intent: Intent, st: _State) -> None:
     existing = {_norm_item(i.text) for i in resolver.snapshot.checklist}
     fresh: list[str] = []
-    for raw in intent.texts:
+    for raw in intent.texts[:40]:
         item = _clean(raw, 60)
         if not item or _norm_item(item) in existing:
             continue

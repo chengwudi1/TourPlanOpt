@@ -12,7 +12,7 @@ import { useSettingsStore } from '@/stores/settings'
 import { useTripStore } from '@/stores/trip'
 import type { TripSummary } from '@/types/domain'
 import { ApiError, apiFetch } from '@/utils/api'
-import type { BasemapPref, FontSizePref, MotionPref, ThemePref } from '@/utils/prefs'
+import type { BackdropPref, BasemapPref, FontSizePref, MotionPref, ThemePref } from '@/utils/prefs'
 import { isTravelMode, TRAVEL_MODE_OPTIONS } from '@/utils/tripmodes'
 import { MIN_PER_DAY, formatMin, parseHHMM } from '@/utils/time'
 
@@ -56,9 +56,14 @@ const BASEMAP_OPTIONS: readonly SegOption[] = [
   { value: 'auto', label: '跟随主题' },
   { value: 'light', label: '始终亮色', hint: '深色下仍用浅色地图' },
 ]
+const BACKDROP_OPTIONS: readonly SegOption[] = [
+  { value: 'vivid', label: '清晰风景', hint: '实景慢推轮播' },
+  { value: 'ambient', label: '柔雾氛围', hint: '微模糊自然光影' },
+  { value: 'solid', label: '纯净纯色', hint: '纯粹暖白画布' },
+]
 const PET_OPTIONS: readonly SegOption[] = [
   { value: 'on', label: '显示' },
-  { value: 'off', label: '隐藏', hint: '仍可从「更多」菜单唤起' },
+  { value: 'off', label: '隐藏', hint: '顶栏 AI 助手按钮随时可用' },
 ]
 
 const themeModel = computed<ThemePref>({
@@ -76,6 +81,10 @@ const motionModel = computed<MotionPref>({
 const basemapModel = computed<BasemapPref>({
   get: () => settings.prefs.basemap,
   set: (value) => settings.set('basemap', value),
+})
+const backdropModel = computed<BackdropPref>({
+  get: () => settings.prefs.backdrop,
+  set: (value) => settings.set('backdrop', value),
 })
 const petModel = computed<string>({
   get: () => (settings.prefs.pet_visible ? 'on' : 'off'),
@@ -238,6 +247,10 @@ watch(
           <span class="set__label">地图底图</span>
           <SegmentedControl v-model="basemapModel" :options="BASEMAP_OPTIONS" label="地图底图" />
         </div>
+        <div class="field">
+          <span class="set__label">首页背景</span>
+          <SegmentedControl v-model="backdropModel" :options="BACKDROP_OPTIONS" label="首页背景" />
+        </div>
       </section>
 
       <section class="set__sec">
@@ -336,6 +349,10 @@ watch(
   display: flex;
   flex-direction: column;
   gap: var(--s3);
+}
+.set__sec + .set__sec {
+  padding-top: var(--s4);
+  border-top: 1px solid var(--border-faint);
 }
 
 .set__h {

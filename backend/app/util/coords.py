@@ -22,7 +22,7 @@ def haversine_m(a: Coord, b: Coord) -> float:
     dlat = lat2 - lat1
     dlng = math.radians(b[0] - a[0])
     h = math.sin(dlat / 2) ** 2 + math.cos(lat1) * math.cos(lat2) * math.sin(dlng / 2) ** 2
-    return 2 * _EARTH_RADIUS_M * math.asin(math.sqrt(h))
+    return 2 * _EARTH_RADIUS_M * math.asin(min(1.0, math.sqrt(max(0.0, h))))
 
 
 # Rough urban speeds for turning a straight-line cost into an ETA. Estimates by
@@ -36,15 +36,33 @@ def estimate_seconds(metres: float, mode: str = "driving") -> int:
     return int(round(metres / 1000.0 / kmh * 3600.0))
 
 
+# 排除矩形：(min_lng, max_lng, min_lat, max_lat)，去除紧邻但使用 WGS-84 的周边区域
+_OUTSIDE_CHINA_BOXES: tuple[tuple[float, float, float, float], ...] = (
+    (119.9, 122.3, 21.8, 25.4),   # 台湾岛（高德/主流图源另论，但 WGS84 定位不加大陆火星偏）
+    (124.2, 136.0, 33.0, 39.5),   # 朝鲜半岛与日本关西/九州
+    (128.0, 136.0, 24.0, 33.0),   # 冲绳/东海海域
+    (88.0, 118.0, 44.5, 54.0),    # 蒙古高原中部（不含黑龙江/内蒙古东部与新疆北部）
+    (73.0, 82.0, 17.0, 31.5),     # 印度北部/尼泊尔西侧
+    (92.0, 102.0, 17.0, 21.2),    # 缅甸/老挝/越南中部
+)
+
+
 def is_in_china(lng: float, lat: float) -> bool:
-    """Coarse Chinese bounding box. Good enough as a transform guard."""
-    return 73.0 <= lng <= 136.0 and 17.0 <= lat <= 54.0
+    """Improved Chinese mainland bounding guard: excludes Korea, Japan, Taiwan & neighbours."""
+    if not (math.isfinite(lng) and math.isfinite(lat)):
+        return False
+    if not (73.0 <= lng <= 136.0 and 17.0 <= lat <= 54.0):
+        return False
+    for min_lng, max_lng, min_lat, max_lat in _OUTSIDE_CHINA_BOXES:
+        if min_lng <= lng <= max_lng and min_lat <= lat <= max_lat:
+            return False
+    return True
 
 
 def wgs84_to_gcj02(lng: float, lat: float) -> Coord:
     """WGS-84 -> GCJ-02. UNUSED until geolocation support lands; deliberately the only
     transform in the project. Outside China the offset is undefined -> identity."""
-    if not is_in_china(lng, lat):
+    if not (math.isfinite(lng) and math.isfinite(lat)) or not is_in_china(lng, lat):
         return lng, lat
 
     a = 6378245.0  # semi-major axis of the克拉索夫斯基 ellipsoid

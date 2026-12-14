@@ -19,12 +19,14 @@ export type ThemePref = 'auto' | 'light' | 'dark'
 export type FontSizePref = 'md' | 'lg' | 'xl'
 export type MotionPref = 'auto' | 'reduce'
 export type BasemapPref = 'auto' | 'light'
+export type BackdropPref = 'ambient' | 'vivid' | 'solid'
 
 export interface Prefs {
   theme: ThemePref
   font_size: FontSizePref
   motion: MotionPref
   basemap: BasemapPref
+  backdrop: BackdropPref
   pet_visible: boolean
 }
 
@@ -36,13 +38,16 @@ export const DEFAULT_PREFS: Prefs = {
   font_size: 'md',
   motion: 'auto',
   basemap: 'auto',
-  pet_visible: true,
+  backdrop: 'vivid',
+  // 默认整合至顶栏精致 AI 入口，释放视口与按钮落点；保留设置开关可随时启用宠物挂件
+  pet_visible: false,
 }
 
 const THEME_VALUES: readonly string[] = ['auto', 'light', 'dark']
 const FONT_VALUES: readonly string[] = ['md', 'lg', 'xl']
 const MOTION_VALUES: readonly string[] = ['auto', 'reduce']
 const BASEMAP_VALUES: readonly string[] = ['auto', 'light']
+const BACKDROP_VALUES: readonly string[] = ['ambient', 'vivid', 'solid']
 
 function pick<T extends string>(allowed: readonly string[], value: unknown, fallback: T): T {
   return typeof value === 'string' && allowed.includes(value) ? (value as T) : fallback
@@ -57,6 +62,7 @@ export function sanitizePrefs(raw: unknown): Prefs {
     font_size: pick(FONT_VALUES, o.font_size, DEFAULT_PREFS.font_size),
     motion: pick(MOTION_VALUES, o.motion, DEFAULT_PREFS.motion),
     basemap: pick(BASEMAP_VALUES, o.basemap, DEFAULT_PREFS.basemap),
+    backdrop: pick(BACKDROP_VALUES, o.backdrop, DEFAULT_PREFS.backdrop),
     pet_visible: typeof o.pet_visible === 'boolean' ? o.pet_visible : DEFAULT_PREFS.pet_visible,
   }
 }
@@ -135,12 +141,23 @@ function writeJson(key: string, value: unknown): void {
   }
 }
 
+const PREFS_SCHEMA_VERSION = 2
+
 export function readPrefs(): Prefs {
-  return sanitizePrefs(readJson(PREFS_KEY))
+  const raw = readJson(PREFS_KEY)
+  const prefs = sanitizePrefs(raw)
+  // 旧版本每次初始化都会把 pet_visible: true 写死进 localStorage；
+  // 升级至新顶栏 AI 入口版本时，对未标记 _v >= 2 的旧本机缓存执行一次默认收起迁移，
+  // 之后若用户在设置中主动开启「显示」将随 _v: 2 持久保留。
+  if (raw && typeof raw === 'object' && Number((raw as Record<string, unknown>)._v ?? 0) < PREFS_SCHEMA_VERSION) {
+    prefs.pet_visible = DEFAULT_PREFS.pet_visible
+    writePrefs(prefs)
+  }
+  return prefs
 }
 
 export function writePrefs(prefs: Prefs): void {
-  writeJson(PREFS_KEY, prefs)
+  writeJson(PREFS_KEY, { ...prefs, _v: PREFS_SCHEMA_VERSION })
 }
 
 /** 上次与服务端对齐的那一份，按账号存。

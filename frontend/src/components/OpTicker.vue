@@ -4,6 +4,7 @@ import { computed, ref } from 'vue'
 import { ChevronDown, CircleDashed } from '@/components/icons'
 import { useTripStore } from '@/stores/trip'
 import { formatMin } from '@/utils/time'
+import { safeHexColor } from '@/utils/uuid'
 
 /**
  * 协同台账：一行「刚刚谁改了什么」，点开是最近 24 条。
@@ -35,11 +36,10 @@ const open = ref(false)
 const log = computed(() => store.opLog)
 const latest = computed(() => log.value[0] ?? null)
 
-/** origin 是 client_id，能查到人就给名字；服务端自己发起的那类（优化排程）没有发起人。 */
 function actor(clientId: string) {
-  if (!clientId) return { name: '系统排程', color: 'var(--text-faint)' }
-  const p = store.participants.find((row) => row.client_id === clientId)
-  return { name: p?.name || '同伴', color: p?.color || 'var(--accent)' }
+  if (!clientId) return { name: '系统排程', color: '#717171' }
+  const a = store.authorOf(clientId)
+  return { name: a.name, color: safeHexColor(a.color, '#e02849') }
 }
 
 function hhmm(ts: number) {
@@ -65,7 +65,7 @@ const who = computed(() => actor(latest.value?.origin ?? ''))
       <CircleDashed class="ot__ic" :size="13" />
       <span :key="latest.seq" class="ot__line">
         <b class="ot__who" :style="{ color: who.color }">{{ who.name }}</b>
-        <i class="ot__dot" :style="{ background: who.color }" />
+        <i class="ot__dot" :style="{ backgroundColor: who.color }" />
         <span class="ot__text">{{ latest.text }}</span>
         <span class="ot__at tiny">{{ hhmm(latest.ts) }}</span>
       </span>
@@ -77,7 +77,7 @@ const who = computed(() => actor(latest.value?.origin ?? ''))
         <p v-if="!log.length" class="ot__flat-empty tiny muted">这一趟还没有改动记录</p>
         <ol v-else class="ot__list">
           <li v-for="e in log" :key="e.seq" class="ot__row">
-            <i class="ot__dot" :style="{ background: actor(e.origin).color }" />
+            <i class="ot__dot" :style="{ backgroundColor: actor(e.origin).color }" />
             <span class="ot__text">{{ e.text }}</span>
             <span class="ot__by tiny">{{ actor(e.origin).name }}</span>
             <span class="ot__at tiny">{{ hhmm(e.ts) }}</span>
@@ -116,10 +116,8 @@ const who = computed(() => actor(latest.value?.origin ?? ''))
   background: color-mix(in srgb, var(--text) 7%, transparent);
 }
 
-/* 展开的那一段借页签条同一档玻璃（--glass 的 72% 掺水）：实色 --surface-2 压在
-   半透明栏面上会是一块跟玻璃系统无关的白补丁。 */
 .ot--open .ot__bar {
-  background: color-mix(in srgb, var(--glass) 72%, transparent);
+  background: var(--surface-2);
 }
 
 .ot__ic {
@@ -208,7 +206,7 @@ const who = computed(() => actor(latest.value?.origin ?? ''))
 }
 
 .ot--open .ot__body {
-  background: color-mix(in srgb, var(--glass) 72%, transparent);
+  background: var(--surface-2);
 }
 
 .ot__list {

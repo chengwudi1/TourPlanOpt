@@ -60,6 +60,10 @@ async def purge_stale_guest_trips(
     retention = settings.guest_trip_retention_days if days is None else days
     cutoff = _cutoff_iso(retention, now)
 
+    from app.ws.hub import get_hub
+
+    hub = get_hub()
+
     def _purge(conn: sqlite3.Connection) -> list[str]:
         rows = conn.execute(
             f"""SELECT t.id AS id, {_LAST_ACTIVITY_SQL} AS last_activity
@@ -67,7 +71,16 @@ async def purge_stale_guest_trips(
                 WHERE t.created_by IS NULL
                   AND NOT EXISTS (SELECT 1 FROM trip_visits v WHERE v.trip_id = t.id)"""
         ).fetchall()
-        stale = [row["id"] for row in rows if str(row["last_activity"] or "") < cutoff]
+        stale: list[str] = []
+        for row in rows:
+            trip_id = str(row["id"])
+            if str(row["last_activity"] or "") >= cutoff:
+                continue
+            # 正在有在线成员协同的房间绝不误删
+            active = hub.peek(trip_id)
+            if active is not None and not active.is_empty():
+                continue
+            stale.append(trip_id)
         for trip_id in stale:
             conn.execute("DELETE FROM trips WHERE id = ?", (trip_id,))
         return stale
@@ -80,6 +93,7 @@ async def purge_stale_guest_trips(
     from app.uploads import remove_trip_uploads
 
     for trip_id in removed:
+        hub.forget_trip(trip_id)
         await remove_trip_uploads(trip_id)
     return removed
 

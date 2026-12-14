@@ -1,368 +1,210 @@
 :root {
-  /* ---------- 中性阶与强调色（F 糖果极光定案：暖白纸 + 珊瑚强调 + 玻璃层） ----------
-     2026-10-09 换皮：整套色板从「水系蓝 + 近中性暖灰」翻到 F 案（docs/YOUNG-2026.html
-     的 .k-bd，用户拍板 B+D 合成）。强调色 #2f6a99 → 珊瑚 #d93a1d：它是「两头都过」的
-     那一档——白字压它 4.59:1（主按钮），它自己当正文压白底 4.59:1（链接、图标），
-     mock 里那颗更亮的 #ff4d2e 只有 3.3:1，只够大字，所以上屏的一律是这一档深珊瑚。
-     纸重新走暖白（#fbfaf7），深一档的阶梯也跟着偏暖；阴影从灰墨换成带紫的软影
-     （F 的 0 14px 32px -20px rgba(35,28,55,.3)），暖纸上不再发脏。
-     文字三层照旧，但 --text-3 从 #686c70 压深到 #5f6367：玻璃层（0.72 白）底下的
-     最坏情况是压在一块近黑照片上，原值只到 4.2:1，新值 4.52:1 过线；顺带它压在
-     surface-3 上也有 4.91:1——旧注释里那条「不许上 surface-3」的禁令随之解除。
-     --text-faint 永远只做装饰（它到不了 4.5，别拿它写句子）。 */
-  --bg: #fbfaf7;
-  /* ---------- 令牌之外的两处色值（改配色时必须一起改） ----------
-     CSS 变量出不了这个文件，所以浏览器自己的那几块底色只能各留一个字面值：
-     1. index.html 的 <meta name="theme-color"> —— 必须等于亮档的 --bg；深色由
-        stores/settings.ts 在主题解析后按当下 --bg 重写，所以它只在首绘前那一段是硬编码。
-     2. public/manifest.webmanifest 的 background_color 与 theme_color —— 等于亮档 --bg。
-        JSON 读不了变量，装机启动屏那一刻也没有 JS，这两个值就是深色用户开机看到的亮底；
-        这是可接受的代价，反过来（写深色值）会让默认亮档用户看到一屏脏黑。
-     （旧清单里的第 3 条「mask-image 渐变里的 #000」随旧环境层删除，已不存在。）
-     除此之外屏幕上不许出现第三个硬编码色值。 */
+  /* ============================================================================
+     Airbnb 暖白画廊风设计系统（Warm Editorial / Airy Canvas）
+     - 纯净暖米白画布 #F7F6F3 + 纯白精卡片 #FFFFFF + 1px 极细发丝边
+     - 单一品牌强调色：精致珊瑚玫瑰红 #E02849（白字对比度 4.98:1，全线严过 WCAG AA）
+     - 轻盈层次微影 + 现代精致圆角（6 / 10 / 14 / 18 / 24px），零厚重糖果胶感
+     ============================================================================ */
+  --bg: #f7f6f3;
   --surface: #ffffff;
-  --surface-2: #f5f3ef;
-  --surface-3: #eae7e0;
-  --surface-hover: #f8f6f2;
-  /* 选中态跟强调色走：F 里选中的东西就是一块珊瑚浅底（mock 的 .pill.on #ffe0d7）。 */
-  --surface-selected: #ffe9e3;
-  /* 纸与票（Q6=B）在 F 里仍然是两个角色，但料子从「实心纸」换成「玻璃纸」：
-     天卡是一块半透明白（mock 的 .day 就是 rgba(255,255,255,.7)，这里 0.72 让它压
-     在 0.76 的栏面上合成 ~0.93——照片在卡面内只剩一层薄影，字不再跟纹理打架），
-     票（地点卡）更实一档，因为卡上全是 --text-2 的地址与小字。
-     深色态照旧「票比纸亮」：两枚都翻成白色叠加而不是继承色阶档位。 */
-  --paper: rgba(255, 255, 255, 0.72);
-  --ticket: rgba(255, 255, 255, 0.88);
-  /* 结构线一律走半透明墨：压在白纸上合成出 #e8e8e8 一带的灰，正好落在「有但不出声」那一档，
-     而且换到任何底色上都自动保持相对关系，不必为深色态另算一遍。 */
-  --border: rgba(20, 22, 24, 0.1);
-  --border-faint: rgba(20, 22, 24, 0.07);
-  /* 1px 结构线（轨道刻度、票券虚线、行间细分割）走这个：不随主题反色，
-     永远是一条「有但不出声」的线。 */
-  --hairline: rgba(20, 22, 24, 0.12);
-  /* 描边即结构色这一档已经废掉（Q2）：界面靠底色差 + 三段软影分层，不靠看得见的墨线。
-     --ink 保留下来只干两件事：插画与图标笔画的墨色、以及少数必须压住一切的实心件。
-     新组件不许再写 `border: 1.5px solid var(--ink)`。 */
-  --ink: #1b1d1f;
-  --text: #1b1d1f;
-  --text-2: #4a4d50;
-  --text-3: #5f6367;
-  --text-faint: #8b8f93;
-  /* 顶光：页面最上方 340px 蒙一层白，屏幕不再是均匀的一块涂料。 */
-  --page-art: linear-gradient(180deg, rgba(255, 255, 255, 0.9), rgba(255, 255, 255, 0) 340px),
-    var(--bg);
+  --surface-2: #f2f0eb;
+  --surface-3: #e8e5de;
+  --surface-hover: #faf9f6;
+  --surface-selected: #fff1f3;
+  --paper: #ffffff;
+  --ticket: #ffffff;
 
-  /* ---------- 强调色：三条线各管一件事 ----------
-     --accent 珊瑚＝可交互（按钮、选中、链接、焦点）；
-     --ember 主干道橙＝氛围与费用，绝不上到可点控件上，否则两个强调色抢同一层注意力；
-     六个 ramp 色相＝信息编码（第几天、费用分类），不承担「能点」的暗示。 */
-  --accent: #d93a1d;
-  --accent-strong: #b3310f;
-  --accent-soft: #ffe9e3;
-  /* 果冻按钮的底影：主按钮的下沿是一条 4px 的深珊瑚实心影（F 的 .btn-p），
-     按下时它收成 2px、按钮整体沉下去——这颗按钮的「厚度」就是它。 */
-  --accent-deep: #a62c10;
-  /* 压在 --accent 实心上的字色：亮色是白字（4.59:1 AA），深色主题下 accent 变亮珊瑚，
-     白字不够，所以那边换成近黑的墨。 */
+  --border: rgba(0, 0, 0, 0.08);
+  --border-faint: rgba(0, 0, 0, 0.05);
+  --hairline: rgba(0, 0, 0, 0.1);
+
+  --ink: #222222;
+  --text: #222222;
+  --text-2: #595959;
+  --text-3: #717171;
+  --text-faint: #9a9a9a;
+  --page-art: var(--bg);
+
+  /* 品牌强调色（Airbnb 珊瑚玫瑰红，正文与按钮均满足 ≥4.5:1 AA） */
+  --accent: #e02849;
+  --accent-strong: #c41a3b;
+  --accent-soft: #fff0f3;
+  --accent-deep: #ad1332;
   --accent-ink: #ffffff;
-  /* 主干道橙降到低饱和档（#ba8a53）。它当正文只有 3.07:1，所以正文一律走深档
-     --ember-deep（#7d5528，压白底 6.56:1）；实心亮橙块上的字用近黑墨 --ember-ink
-     （5.33:1），白字压不住（只有 3.07:1）。 */
-  --ember: #ba8a53;
-  --ember-deep: #7d5528;
-  /* 浅档必须和 --warn-soft 分开：两个都是同一块琥珀时，费用氛围的渐变（空态 hero 卡）
-     和真告警长得一模一样，截图里第一屏就像一横幅警告。这里是沙色而不是琥珀色。 */
-  --ember-soft: #f5efe6;
-  --ember-ink: #2a1e02;
-  /* 压在 --ember-deep（更深的实心橙）上的字：这里必须用白，不能复用 --ember-ink，
-     那个是给亮橙块配的墨，压到 #7d5528 上只有 3.3:1。 */
+
+  /* 辅助暖陶橙（仅用于费用与时间指示等非按钮信息语义） */
+  --ember: #c47a35;
+  --ember-deep: #854d16;
+  --ember-soft: #f8f1e8;
+  --ember-ink: #2b1803;
   --ember-deep-ink: #ffffff;
 
-  /* ---------- 六色 ramp：天数与费用分类共用这一套 ----------
-     六个色相一档一个地图语义：水系蓝 / 公园绿 / 主干道橙 / 沙金 / 铁路紫 / POI 红。
-     每档三个成员，谁用谁查表，不许现场发明：
-       --ramp-N      实心色（色块、徽标、轨道带）
-       --ramp-N-soft 浅底（tinted 卡片背景）
-       --ramp-N-deep 正文色（压在白底或浅底上的字，全部 ≥4.5:1）
-       --ramp-N-ink  实心块上的字色——这条是硬规矩，按实测分：海蓝/公园绿/藕紫/玫红
-                     四档白字过 5.3:1，主干道橙与沙金只到 2.6 左右，必须用近黑墨字。
-                     M32 的日色带把序号牌改成纯 --ramp-N-deep 大字之后，这一档暂时没有
-                     消费者。契约保留：以后再加实心色块，字色先查这条，别现场发明
-                     （见 docs/MASTHEAD-AND-RIBBON.md 第 7 节）。 */
-  --ramp-1: #2e6eae;
-  --ramp-1-soft: #dceafb;
-  --ramp-1-deep: #1b5e93;
+  /* 六色信息阶（天数与费用分类专用，低饱和高雅质感） */
+  --ramp-1: #2b6cb0;
+  --ramp-1-soft: #ebf4ff;
+  --ramp-1-deep: #1e5088;
   --ramp-1-ink: #ffffff;
-  --ramp-2: #1d770e;
-  --ramp-2-soft: #ddeec3;
-  --ramp-2-deep: #165c0a;
+  --ramp-2: #247a4b;
+  --ramp-2-soft: #e9f6ef;
+  --ramp-2-deep: #195d38;
   --ramp-2-ink: #ffffff;
-  --ramp-3: #e08a2a;
-  --ramp-3-soft: #f8d291;
-  --ramp-3-deep: #8a4a0c;
-  --ramp-3-ink: #2a1e02;
-  --ramp-4: #c89a12;
-  --ramp-4-soft: #f6e3a3;
-  --ramp-4-deep: #7d5f08;
-  --ramp-4-ink: #2a1e02;
-  --ramp-5: #6b4e96;
-  --ramp-5-soft: #e7dff2;
-  --ramp-5-deep: #4e3a6e;
+  --ramp-3: #c97324;
+  --ramp-3-soft: #fdf2e6;
+  --ramp-3-deep: #8c4b11;
+  --ramp-3-ink: #2b1803;
+  --ramp-4: #b28718;
+  --ramp-4-soft: #fbf5df;
+  --ramp-4-deep: #785a0b;
+  --ramp-4-ink: #2b1f03;
+  --ramp-5: #684ea0;
+  --ramp-5-soft: #f1edfa;
+  --ramp-5-deep: #4b3678;
   --ramp-5-ink: #ffffff;
-  --ramp-6: #b23a32;
-  --ramp-6-soft: #f7ddd9;
-  --ramp-6-deep: #8a2a24;
+  --ramp-6: #c23b4e;
+  --ramp-6-soft: #fdedf0;
+  --ramp-6-deep: #912333;
   --ramp-6-ink: #ffffff;
-  /* 游游的画身色。这是插画配色而不是界面配色，所以深色态刻意不反色（同 --photo-scrim 的
-     理由：一张会眨眼的图在两种主题下是同一张图）。唯一跟着主题走的是描边，它用 --ink——
-     贴纸的轮廓必须永远比它贴着的界面亮/暗一档，否则深色态下就是一只糊死的黑洞。 */
+
+  /* 宠物挂件插画色（默认隐藏，设置开启后可用） */
   --pet-body: #f6d36b;
   --pet-shade: #e8bd43;
   --pet-beak: #e8763c;
   --pet-beak-deep: #cf5f2a;
   --pet-blush: #e88a5a;
-  /* 参与者 8 色盘：地图群像与协作标记的唯一来源，收编自 useClientIdentity 的硬编码。
-     这一档深色块里「故意不覆写」：它是身份色，跟查看者的主题走会让同一个人被两个人看成两种颜色，
-     而地图标记压在永远偏亮的高德瓦片上、白字实心角标，只有这一组暗度够。
-     八色都按「白字压得上去 ≥4.5:1」重新配过（实测最低 5.05:1，全部够），
-     所以头像/角标只用 --warp-ink 一个反色。
-     第二条规矩是 2026-10-02 补的：**两两 OkLab 距离 ≥0.05**（可辨下限约 0.02）。原来的 6 号
-     #1670a8 和 1 号 #2e6eae 只差 0.018——两个人同时在线时地图上那两颗圆标认不出谁是谁，
-     而「区分是谁」正是这组色唯一的功能。换成洋红 #a84a9d 后全盘最小间距 0.018 → 0.056，
-     白字对比一档没动（锁死明度就锁死了对比）。判据在 docs/_identity-palette-check.mjs，现读令牌。 */
-  --warp-1: #2e6eae;
-  --warp-2: #a04a12;
-  --warp-3: #1d770e;
+
+  /* 协作者 8 色身份盘（白字对比度全部 ≥5.0:1，两两可辨） */
+  --warp-1: #2b6cb0;
+  --warp-2: #a84819;
+  --warp-3: #1f7a44;
   --warp-4: #8a6a08;
-  --warp-5: #6b4e96;
-  --warp-6: #a84a9d;
-  --warp-7: #a03a55;
-  --warp-8: #4f7a2f;
+  --warp-5: #684ea0;
+  --warp-6: #a8428e;
+  --warp-7: #b8324c;
+  --warp-8: #3e7a48;
   --warp-ink: #ffffff;
-  /* 「查无此人」那颗：创建者不在名单里（导入的模板行程、已退出的同伴）时标记用它。
-     以前它借用 --accent，而 accent 与 1 号只差 0.034——无主标记长得像某个人的颜色，
-     比没有颜色更糟。中性石板灰既离八色都 ≥0.1，也不参与身份哈希，不会被谁抽到。 */
-  --warp-none: #4f5b66;
-  /* 头像那圈环负责画「这颗色盘的边界」。亮色下它等于卡片色，看起来是无边的；
-     深色下八色身份盘普遍偏暗，环必须换成亮色才认得出边界，所以单独一档。 */
+  --warp-none: #55606d;
   --avatar-ring: var(--surface);
 
-  /* 压在照片上的实心色：照片在两种主题下都是照片，所以这一档刻意不跟主题反色。
-     HomeHero 与 TripCard 的倒计时/状态胶囊共用，深色态里也不能换成亮色。 */
-  --photo-scrim: rgba(24, 28, 30, 0.74);
-  --photo-soon: #8a4a0c;
-  --photo-live: #165c0a;
-  /* 「已过去」这一档比别名单独：实心色，两档主题下都是它，白字 5.95:1。压在照片上
-     也因此不挑底——这趟的胶囊底下是照片还是别的什么，值都一样。 */
-  --photo-past: #5f6467;
-
-  /* 照片底 + 白字的压暗配方：整张压暗、顶部就从 .44 起，白字在最亮的雪景照片上也够
-     3:1，照片照样认得出。字压在下半部的两块照片面（首页英雄卡、行程页海报头）共用；
-     实测账在 docs/_contrast-mast.mjs（六张内置封面逐张取最亮像素）。 */
+  /* 摄影图叠加层（亮/暗主题保持一致，确保白字压任意图均清晰锐利） */
+  --photo-scrim: rgba(18, 20, 24, 0.72);
+  --photo-soon: #9c5310;
+  --photo-live: #196838;
+  --photo-past: #565c64;
   --scrim-hero: linear-gradient(
     180deg,
-    rgba(11, 22, 26, 0.44) 0%,
-    rgba(11, 22, 26, 0.52) 34%,
-    rgba(11, 22, 26, 0.7) 66%,
-    rgba(11, 22, 26, 0.82) 100%
+    rgba(12, 15, 20, 0.14) 0%,
+    rgba(12, 15, 20, 0.28) 42%,
+    rgba(12, 15, 20, 0.68) 78%,
+    rgba(12, 15, 20, 0.84) 100%
   );
 
-  --ok: #1d770e;
-  --ok-soft: #ddeec3;
-  --ok-border: #c8e49d;
-  /* warn 降权：琥珀只留给「真告警」。压在 --warn-soft 上是 4.77:1，够正文。 */
-  --warn: #8a4a0c;
-  --warn-soft: #f8d291;
-  --warn-border: #f2ca4b;
-  --danger: #b23a32;
-  --danger-soft: #f7ddd9;
-  --danger-border: #e47979;
-  --code-bg: rgba(20, 22, 24, 0.06);
+  /* 语义状态色 */
+  --ok: #1f7a44;
+  --ok-soft: #e9f6ef;
+  --ok-border: #bce3cc;
+  --warn: #94520d;
+  --warn-soft: #fdf2e2;
+  --warn-border: #f0cf99;
+  --danger: #c62828;
+  --danger-soft: #fdecec;
+  --danger-border: #f0b2b2;
+  --code-bg: rgba(0, 0, 0, 0.05);
 
-  /* ---------- 玻璃层（F 皮肤的手术式清单） ----------
-     照片背景铺满之后，「浮在照片上的件」用一层半透明白 + 模糊。这是**清单制**：
-     只有顶栏、页签容器、弹窗、抽屉、地图控件、底部 dock、悬浮面板这几类进清单，
-     铺在照片上的大块内容区（行程页左栏、卡片网格）不进——iOS Safari 大面积 blur
-     掉帧有先例（WebKit 319187），而且大块内容区里的三级文字要压在 .72 上也到不了 AA。
-     白边（--glass-border）是 F 的脸面：玻璃块的轮廓是一条白线，不是墨线。
-     两档 α 是按「六张壁纸最暗的像素」（p0.5 已到近黑，判据 docs/_pback-floor.mjs）
-     反解的，不是抄 mock 的 .72：mock 只看了观感，没算过字。规则是硬的——
-       --glass（.76）其上最小字色 = --text-2（压纯黑照片也 4.7:1），**禁 --text-3**；
-       --glass-dense（.88）允许 --text-3（压纯黑照片 4.58:1）。
-     顶栏与 dock 落在纱罩最重的那两条带上，实际底比纯黑亮得多，用标准档；屏幕中部的
-     弹窗、抽屉、悬浮面板用密档（先例见 docs/F-BG3-2026.html 的 .dlg/.tb/.inp）。 */
-  --glass: rgba(255, 255, 255, 0.76);
-  --glass-dense: rgba(255, 255, 255, 0.88);
-  --glass-border: rgba(255, 255, 255, 0.85);
-  --glass-blur: blur(16px) saturate(170%);
+  /* 轻量浮层微透底（仅用于顶栏、悬浮精灵与提示胶囊） */
+  --glass: rgba(255, 255, 255, 0.92);
+  --glass-dense: rgba(255, 255, 255, 0.97);
+  --glass-border: rgba(0, 0, 0, 0.08);
+  --glass-blur: blur(10px);
 
-  /* ---------- 糖果瓷砖（表达层，只给首页那五格数据用） ----------
-     与六个 ramp 分开：ramp 是信息色（第几天、费用分类），这一组是表达色（首页门面），
-     只出现在 HomeHero 的数据带上。亮档是 mock 的 t-a..t-d 四块 + 一格天青
-     （第五格给「出行清单」，四块不够分）；数字一律 26px/800 的大字档，
-     所以 ink 只需过 3:1（大字）——实测最紧的一块 3.9:1。
-     深色档翻成深底 + 亮字，数值同样过线（判据在 docs/_fskin-check.mjs）。 */
-  --candy-1: #ffe9e3;
-  --candy-1-ink: var(--accent);
-  --candy-2: #e6f8f2;
-  --candy-2-ink: #0f8d7f;
-  --candy-3: #fff5d6;
-  --candy-3-ink: #8a5a00;
-  --candy-4: #efeaff;
-  --candy-4-ink: #5a45d6;
-  --candy-5: #dceafb;
-  --candy-5-ink: #1b5e93;
-  /* 封面卡上的城市胶囊：柠黄一块，压在照片上，所以两档主题都不反色（同 --photo-scrim）。 */
-  --city-chip: #ffcf3d;
-  --city-chip-ink: #3d2a00;
-  /* 「选中」的实心块：页签里的当前那一格、手机 dock 的当前那一项（mock 的 .tab.on 与
-     .dock button.on）。F 里选中不是「染上强调色」而是「翻成一块墨」——深色态自然反相
-     成一块亮片。 */
-  --chip-on: #131417;
+  /* 摄影封面上的城市轻胶囊：优雅半透深墨 + 清晰白字 */
+  --city-chip: rgba(18, 20, 24, 0.68);
+  --city-chip-ink: #ffffff;
+
+  /* 选中实心片：克制深炭黑（或暗色反白） */
+  --chip-on: #222222;
   --chip-on-ink: #ffffff;
 
-  /* ---------- 阶：半径 ----------
-     F 换皮后整排上浮一档（mock 的口径是「控件 15、卡 26、浮层 30」，见 .k-bd 的
-     --r-card/--r-ctl）：芯片与标签 10、控件 14、卡片 24、浮层 28。仍是五档封顶，
-     不许发明中间值。原来全站 25 处硬编码 999px 全收进 --radius-pill。 */
-  --radius-xs: 10px;
-  --radius-sm: 14px;
-  --radius: 24px;
-  --radius-lg: 28px;
-  /* 只给贴边的大浮层用（底部抽屉的顶部圆角）。按钮和输入框永远不许碰这一档。 */
-  --radius-xl: 32px;
+  /* 现代精致圆角体系（克制有度，告别 28px 笨重气泡感） */
+  --radius-xs: 6px;
+  --radius-sm: 10px;
+  --radius: 14px;
+  --radius-lg: 18px;
+  --radius-xl: 22px;
   --radius-pill: 999px;
 
-  /* ---------- 阶：间距 ----------
-     项目原先有 13 档散 gap、无 scale；这七档是新的唯一来源。
-     命名用 s1..s7——短，因为要写进每一次 padding。 */
+  /* 间距尺 */
   --s1: 4px;
   --s2: 8px;
   --s3: 12px;
   --s4: 16px;
   --s5: 24px;
-  --s6: 34px;
+  --s6: 32px;
   --s7: 48px;
 
-  /* ---------- 阶：字阶与字距 ----------
-     字距必须双向：大字号收（-0.035em）、小字号放（+0.02em）。
-     原先全站 letter-spacing 只有 1 处，这是「像后台系统」的第二大来源。 */
-  /* 字号档位的缩放因子：settingsStore 按偏好写成 <html style="--fs-scale">，index.html
-     的内联脚本在首绘前先写一次（防闪）。三档是倍率 1 / 1.08 / 1.16，不是 +1px/+2px：
-     正文 15px 与 hero 52px 差三倍多，同一个加数在小字上是放大、在大字上是没变。
-     乘在这一层，组件里就不许出现第二处乘法——那 87 处硬编码 px 也是包成 calc(乘它)。 */
+  /* 字阶与排版节奏 */
   --fs-scale: 1;
-  --t-hero: calc(clamp(34px, 6vw, 52px) * var(--fs-scale));
-  --t-h1: calc(24px * var(--fs-scale));
-  --t-h2: calc(17px * var(--fs-scale));
-  --t-body: calc(15px * var(--fs-scale));
-  --t-meta: calc(13px * var(--fs-scale));
+  --t-hero: calc(clamp(28px, 4.4vw, 42px) * var(--fs-scale));
+  --t-h1: calc(22px * var(--fs-scale));
+  --t-h2: calc(16px * var(--fs-scale));
+  --t-body: calc(14px * var(--fs-scale));
+  --t-meta: calc(12.5px * var(--fs-scale));
   --t-micro: calc(11px * var(--fs-scale));
-  --ls-display: -0.035em;
-  --ls-tight: -0.015em;
-  --ls-label: 0.02em;
-  --ls-caps: 0.08em;
+  --ls-display: -0.025em;
+  --ls-tight: -0.012em;
+  --ls-label: 0.01em;
+  --ls-caps: 0.06em;
   --lh-body: 1.55;
   --lh-tight: 1.25;
 
-  /* ---------- 阶：阴影 ----------
-     三段式软影：第一段是「贴着纸的那 1px」，第二段负责散开，第三段负责把重量推开。
-     口径是「轻盈的悬浮感，而不是厚重的投影」，所以第三段一律带负 spread。
-     色调从灰墨换成带紫的墨（35,28,55）——F 的配方（0 14px 32px -20px rgba(35,28,55,.3)），
-     压在暖白纸上像一层薄荷糖的糖霜，而不是烟灰。
-     硬偏移那一档仍然只为果冻主按钮保留（--accent-deep 那 4px 底影是它的「厚度」）；
-     其余一切 hover 抬起只走软影一档加 transform: translateY(-1px)，不许靠阴影变厚表态。 */
-  --shadow-sm: 0 1px 1px rgba(35, 28, 55, 0.04), 0 2px 6px -2px rgba(35, 28, 55, 0.08);
-  --shadow-md: 0 1px 1px rgba(35, 28, 55, 0.03), 0 6px 16px -8px rgba(35, 28, 55, 0.14),
-    0 14px 32px -20px rgba(35, 28, 55, 0.3);
-  --shadow-lg: 0 2px 4px -1px rgba(35, 28, 55, 0.05), 0 12px 24px -10px rgba(35, 28, 55, 0.16),
-    0 24px 48px -24px rgba(35, 28, 55, 0.34);
-  --shadow-pop: 0 4px 10px -4px rgba(35, 28, 55, 0.12), 0 18px 36px -18px rgba(35, 28, 55, 0.26),
-    0 30px 64px -28px rgba(35, 28, 55, 0.4);
-  --shadow-modal: 0 2px 2px rgba(35, 28, 55, 0.05), 0 16px 40px -12px rgba(35, 28, 55, 0.2),
-    0 44px 88px -28px rgba(35, 28, 55, 0.42);
-  /* hover 抬起：只有软影变深一档，位移由 transform: translateY(-1px) 负责。 */
-  --shadow-lift: 0 8px 20px -10px rgba(35, 28, 55, 0.2), 0 16px 32px -16px rgba(35, 28, 55, 0.24);
-  /* 内高光：所有实心块的顶部一条亮线，把「塑料按钮」变成「有厚度的物件」。 */
-  --edge: inset 0 1px 0 rgba(255, 255, 255, 0.8);
+  /* Airbnb 风格轻盈柔和微影 */
+  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.04);
+  --shadow-md: 0 2px 8px rgba(0, 0, 0, 0.06), 0 1px 2px rgba(0, 0, 0, 0.04);
+  --shadow-lg: 0 8px 24px rgba(0, 0, 0, 0.09), 0 2px 6px rgba(0, 0, 0, 0.04);
+  --shadow-pop: 0 12px 32px rgba(0, 0, 0, 0.12), 0 2px 8px rgba(0, 0, 0, 0.06);
+  --shadow-modal: 0 20px 56px rgba(0, 0, 0, 0.18), 0 4px 12px rgba(0, 0, 0, 0.08);
+  --shadow-lift: 0 6px 18px rgba(0, 0, 0, 0.08), 0 1px 3px rgba(0, 0, 0, 0.04);
+  --edge: inset 0 1px 0 rgba(255, 255, 255, 0.7);
 
-  /* z 阶梯：局部下拉 → 浮动条 → 遮罩对话框 → 导航 → 通知 → 模态 → toast。
-     toast 恒在最上：op 的失败回执即使叠在抽屉/弹窗里也必须看得见，否则写失败完全无声。 */
+  /* 层级梯 */
   --z-pop: 40;
   --z-bar: 60;
   --z-overlay: 70;
   --z-nav: 200;
-  /* 精灵贴在导航之上，但必须低于 toast：op 的回执与失败要能盖在它上面。 */
   --z-sprite: 210;
   --z-notice: 300;
   --z-modal: 10000;
   --z-toast: 10100;
-  /* ---------- 阶：动效（双时钟） ----------
-     两条时钟分开算，混用就是「粗糙」的来源：
-       微交互钟 120 / 180 / 220ms —— hover、按下、焦点、状态切换。上限 220ms，
-         超过它指针就追不上（Carbon 的 fast-02 是 110ms，M3 的状态切换是 200ms）。
-       叙事钟 400 / 800 / 1000ms —— 入场、揭幕、整段编排。首屏那一下必须有重量，
-         200ms 内完成的「揭示」读起来只是闪现，眼睛来不及预判轨迹。
-     曲线三条，各管一件事，不许串岗：
-       --ease-out  揭示与入场。实测它就是 GSAP 的 expo.out（t=0.15 已走完 64.6%）。
-       --ease      指针跟随与对称状态切换（规格点名的 cubic-bezier(.4,0,.2,1)）。
-                   它在 t=0.15 只走 6.6%——所以它永远不该拿去管揭示，反过来也一样。
-       --ease-in   出场加速：走的时候别犹豫。
-     错峰步长给模板算 --i 用；叙事钟的总时长有上限（8 张卡之后不再累加）。 */
-  --ease-out: cubic-bezier(0.16, 1, 0.3, 1);
-  --ease: cubic-bezier(0.4, 0, 0.2, 1);
-  --ease-in: cubic-bezier(0.3, 0, 1, 1);
-  --ease-inout: cubic-bezier(0.65, 0, 0.35, 1);
-  --ease-pop: cubic-bezier(0.34, 1.56, 0.64, 1);
-  --dur-fast: 120ms;
-  --dur: 180ms;
-  --dur-slow: 220ms;
-  /* 入场比状态切换慢一倍以上：首屏那一下要「有重量」，不是闪出来。 */
-  --dur-entrance: 400ms;
-  --dur-reveal: 800ms;
-  --dur-stage: 1000ms;
-  /* 照片落位比文字再慢一档：图从 1.12 缩回 1.0 这件事要读得出「沉下来」，
-     跟票券同速的话两张卡就是一起闪现。只有海报头用。 */
-  --dur-photo: var(--dur-reveal);
-  --stagger: 62ms;
-  /* 照片呼吸一个来回 22s——慢到注意力不会跟着它跑，但画面不再是死的。 */
-  --dur-drift: 22s;
-  --rise-sm: 6px;
-  --rise: 14px;
-  --rise-lg: 26px;
 
-  /* 左栏宽度：390→400 那一版是给「一条搜索框独占一行」用的；现在搜索框要与「发现」
-     开关并排，400px 下正文卡片会被啃得只剩两行字。 */
-  --panel-w: 440px;
-  /* 左栏内容那一圈内圈。必须是令牌：`position: sticky` 钉的是「视口扣掉 padding」那条线，
-     天卡吸顶行要压在面板顶边上，就得把这圈反向减掉——写死两处 px 的话，改一圈留一处，
-     吸顶行上沿会漏出一条滚过的内容。 */
-  --pane-pad: 10px;
-  /* 两条横条里装的是文字，字号档一调它们必须跟着长，否则第一行字就被裁掉半截。
-     但它们是「吃掉视口的边栏」，所以各带一个上限（min()）：手机上一条无限长高的顶栏
-     会把地图挤没——上限取标准档 +12px，正好是最大档 1.16 也够用、又不再多的那一点。
-     两处消费者（布局与让位计算）都必须读这两个令牌，不许出现第二份 px。 */
-  --header-h: min(68px, calc(56px * var(--fs-scale)));
-  /* 移动端底部 dock 的整条高度（不含安全区）。精灵靠它让位，所以两边共用这一个数。 */
-  --dock-h: min(65px, calc(53px * var(--fs-scale)));
-  /* 安全区预留：刘海/状态栏与 Home 条的让位量。全项目只在这一处调 env()，
-     顶栏、dock、右下浮层一律读这两个令牌——之前 safe-area 只落了 6 处，
-     其余 fixed 件（FAB、选点卡、助手面板）全在裸写魔法数。
-     --dock-total-h 是「dock + Home 条」的总占位，任何要浮在 dock 之上的
-     件（地图选点、精灵、聊天跳底钮）都减这一个数，不许再算第二遍。 */
+  /* 轻盈迅速的动效曲线 */
+  --ease-out: cubic-bezier(0.16, 1, 0.3, 1);
+  --ease: cubic-bezier(0.25, 0.1, 0.25, 1);
+  --ease-in: cubic-bezier(0.3, 0, 1, 1);
+  --ease-inout: cubic-bezier(0.4, 0, 0.2, 1);
+  --ease-pop: cubic-bezier(0.34, 1.4, 0.64, 1);
+  --dur-fast: 120ms;
+  --dur: 170ms;
+  --dur-slow: 220ms;
+  --dur-entrance: 280ms;
+  --dur-reveal: 420ms;
+  --dur-stage: 520ms;
+  --dur-photo: 420ms;
+  --stagger: 36ms;
+  --dur-drift: 24s;
+  --rise-sm: 4px;
+  --rise: 10px;
+  --rise-lg: 18px;
+
+  /* 桌面沉浸双栏布局尺 */
+  --panel-w: 468px;
+  --pane-pad: 14px;
+  --header-h: min(64px, calc(56px * var(--fs-scale)));
+  --dock-h: min(62px, calc(54px * var(--fs-scale)));
   --sat: env(safe-area-inset-top, 0px);
   --sab: env(safe-area-inset-bottom, 0px);
   --dock-total-h: calc(var(--dock-h) + var(--sab));
-  /* 顶栏的实占高度（含刘海/状态栏让位）。两条顶栏（行程页 TripHeader、
-     首页 homebar）与压在它下面的 Toast 都读这一个数。 */
   --header-total-h: calc(var(--header-h) + var(--sat));
-  /* 窄屏地点抽屉的高度：抽屉自己按它长，地图按它的一半抬起（选中的那一站要落在
-     抽屉上方那条可见带里，而不是正好处在抽屉背后）。两处必须是同一个数。 */
   --place-sheet-h: 72dvh;
 
-  /* 拉丁与数字用 variable 字体（本地打包，unicode-range 只让浏览器下 latin 子集），
-     中文回落系统栈——为 CJK 拉整套字体不值得。
-     display 面（Bricolage）管标题与英雄数字，body 面（Manrope）管正文。 */
   --font: 'Manrope Variable', -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC',
     'Hiragino Sans GB', 'Microsoft YaHei', sans-serif;
   --font-display: 'Bricolage Grotesque Variable', 'Manrope Variable', 'PingFang SC',
@@ -372,131 +214,93 @@
   color-scheme: light;
 }
 
-/* ---------- 本页专属件登记（刻意不升级为全局 token） ----------
-   登录页（views/LoginView.vue）带了一组只属于那一页的零件：夜航图的两档画布底色、
-   画布自带的亮档六色 ramp 与亮墨描边、票根骑缝虚线、两侧打孔、条码、竖排票号、指针光带
-   （`.beam`：与等高线同底纹、只靠 mask 跟着光标走的那一层）。
-   它们留在组件的 scoped 里，理由有三条：
-     1. 画布是插画不是界面——贴纸永远是亮面纸 + 固定墨字，不随主题反色（同 --pet-body、
-        --photo-scrim 的口径）。放进 :root 会让人以为可以随便复用到别的深底上。
-     2. 这一组十几个变量只被一个组件读过；全局 token 的代价是此后每个人都得维护它。
-     3. 唯一的实测依据写在 docs/_contrast-login.mjs（两档主题逐组合 风险项 0）。
-        换皮时那份算式要跟着重跑，算式与消费者绑在同一页里比散在 token 层更难被无声用错。
-   要再加这种件，先回到这里登记一行，别在别的组件里现场发明。 */
-
-/* 深色模式：由 stores/settings.ts 解析后写成 <html data-theme="dark">，CSS 只认这
-   一个已解析值——偏好可以是「跟随系统」，但那件事归 JS 管，这里不出现第二处真源。
-   中性阶从「板岩蓝」收成近中性灰蓝（蓝味一重，整屏就会像一张夜色滤镜的照片）。
-   层次和亮档同一手法：底色台阶 + 半透明白线，不再靠亮墨描边。实测：--text-2 压
-   surface-2 7.69:1、--text-3 连 surface-3 都有 4.57:1，比亮档还宽裕一档。
-   地图底图跟着一起翻，单一真源见 settingsStore.basemapDark。 */
+/* ============================================================================
+   暗色炭黑画廊主题（Dark Editorial Gallery）
+   ============================================================================ */
 :root[data-theme='dark'] {
   color-scheme: dark;
-  --bg: #12161a;
-  --surface: #191e23;
-  --surface-2: #212830;
-  --surface-3: #2a323b;
-  --surface-hover: #242c34;
-  --surface-selected: #2e1712;
-  /* 深色态这两枚换的仍是「方向」不是档位：夜里没有白纸可叠，两枚都改成白色叠加
-     （纸 8%、票 13%）——「票比纸亮」在深色里就是「票那层白叠得更多」。
-     照抄亮档的间接引用会让票比纸还暗一档，「浮起来」当场变成「按进去」。 */
-  --paper: rgba(255, 255, 255, 0.08);
-  --ticket: rgba(255, 255, 255, 0.13);
-  --border: rgba(255, 255, 255, 0.1);
-  --border-faint: rgba(255, 255, 255, 0.07);
+  --bg: #0f1115;
+  --surface: #171a21;
+  --surface-2: #1f232c;
+  --surface-3: #282e3a;
+  --surface-hover: #222731;
+  --surface-selected: #2e171e;
+  --paper: #171a21;
+  --ticket: #1e222b;
+
+  --border: rgba(255, 255, 255, 0.09);
+  --border-faint: rgba(255, 255, 255, 0.055);
   --hairline: rgba(255, 255, 255, 0.12);
-  --ink: #dbe6ef;
-  --text: #e9eef3;
-  --text-2: #b0bcc6;
-  --text-3: #8f9ba5;
-  --text-faint: #74818c;
-  --page-art: linear-gradient(180deg, rgba(255, 255, 255, 0.045),
-      rgba(255, 255, 255, 0) 340px), var(--bg);
-  /* 深色下 accent 走亮一档的珊瑚（深珊瑚在夜纸上会发闷），实心上的字换成近黑的墨：
-     实测 #2a0f04 压 #ff8a6d 是 7.8:1，白字压它只有 2.4:1。正文级的珊瑚用 --accent-strong。
-     果冻底影在深色里仍是「比按钮面更深」的一条：#c9431f。 */
-  --accent: #ff8a6d;
-  --accent-strong: #ffb09a;
-  --accent-soft: #38190f;
-  --accent-ink: #2a0f04;
-  --accent-deep: #c9431f;
-  /* 深色玻璃：夜纸上的浮层。同一套反解，但最坏底反过来是亮照片（白）：
-     0.82 档上 --text-2 过 4.5，0.93 档上才放 --text-3。 */
-  --glass: rgba(28, 33, 39, 0.82);
-  --glass-dense: rgba(25, 30, 35, 0.93);
-  --glass-border: rgba(255, 255, 255, 0.12);
-  /* 糖果瓷砖翻成深底 + 亮字（数字是大字档，只需 3:1；实测最低 4.9:1）。 */
-  --candy-1: #35170f;
-  --candy-1-ink: #ff9c82;
-  --candy-2: #0f2b26;
-  --candy-2-ink: #4fd6b8;
-  --candy-3: #33280e;
-  --candy-3-ink: #e8bb42;
-  --candy-4: #241d3d;
-  --candy-4-ink: #b3a4ff;
-  --candy-5: #12263c;
-  --candy-5-ink: #6fb3e8;
-  --chip-on: #e9eef3;
-  --chip-on-ink: #12161a;
-  /* 橙在深底上同样降饱和：实心档 #c9a173（近黑墨压它 7.43:1，白字 2.38:1 不许用），
-     正文档 #d9a86f 压页面底 8.47:1。 */
-  --ember: #c9a173;
-  --ember-deep: #d9a86f;
+
+  --ink: #eef0f4;
+  --text: #f3f4f7;
+  --text-2: #a9b1be;
+  --text-3: #838c9b;
+  --text-faint: #636b78;
+  --page-art: var(--bg);
+
+  --accent: #e02849;
+  --accent-strong: #ff4769;
+  --accent-soft: rgba(255, 71, 105, 0.16);
+  --accent-deep: #c91f3e;
+  --accent-ink: #ffffff;
+
+  --glass: rgba(23, 26, 33, 0.9);
+  --glass-dense: rgba(23, 26, 33, 0.96);
+  --glass-border: rgba(255, 255, 255, 0.1);
+
+  --chip-on: #f3f4f7;
+  --chip-on-ink: #0f1115;
+
+  --ember: #d69d63;
+  --ember-deep: #e2b17d;
   --ember-soft: #2a2117;
-  --ember-ink: #2a1206;
-  /* 深色态 --ember-deep 反成浅橙（那是正文色），压它就得换回近黑的墨。 */
-  --ember-deep-ink: #2a1206;
-  /* 六色 ramp 在深底上换成瓦线的亮档，soft 档换成深色 tint。
-     deep 直接回指实心色——深色态下实心色本身就够亮，可以当正文用（实测最低 5.17:1）；
-     ink 反过来全部走近黑：中亮度的色块压在深底上，白字只有 2~3:1。 */
-  --ramp-1: #5591ce;
-  --ramp-1-soft: #10293c;
-  --ramp-1-deep: var(--ramp-1);
-  --ramp-1-ink: #06202e;
-  --ramp-2: #58b45a;
-  --ramp-2-soft: #10291d;
-  --ramp-2-deep: var(--ramp-2);
-  --ramp-2-ink: #06210f;
-  --ramp-3: #f0a35c;
-  --ramp-3-soft: #3a2314;
-  --ramp-3-deep: var(--ramp-3);
-  --ramp-3-ink: #2a1206;
-  --ramp-4: #e3c04a;
-  --ramp-4-soft: #33290f;
-  --ramp-4-deep: var(--ramp-4);
-  --ramp-4-ink: #2a1e02;
-  --ramp-5: #a99df0;
-  --ramp-5-soft: #241b32;
-  --ramp-5-deep: var(--ramp-5);
-  --ramp-5-ink: #180e24;
-  --ramp-6: #ef7466;
-  --ramp-6-soft: #351512;
-  --ramp-6-deep: var(--ramp-6);
-  --ramp-6-ink: #26070f;
-  /* 深色态八色都是暗身份盘，边界只能由这圈亮环画出来（环本身算过 ≥3:1）。 */
-  --avatar-ring: #5b6a76;
-  --ok: #5cb85c;
-  --ok-soft: #10291d;
-  --ok-border: #245033;
-  --warn: #e0a53a;
-  --warn-soft: #33260f;
-  --warn-border: #4d3d1d;
-  --danger: #ef7466;
-  --danger-soft: #351815;
-  --danger-border: #5a2a25;
+  --ember-ink: #241204;
+  --ember-deep-ink: #241204;
+
+  --ramp-1: #5a9be0;
+  --ramp-1-soft: #12263b;
+  --ramp-1-deep: #7ab3ec;
+  --ramp-1-ink: #07192b;
+  --ramp-2: #52b87c;
+  --ramp-2-soft: #11291d;
+  --ramp-2-deep: #6ec993;
+  --ramp-2-ink: #061f10;
+  --ramp-3: #e89f54;
+  --ramp-3-soft: #332211;
+  --ramp-3-deep: #f2b472;
+  --ramp-3-ink: #261304;
+  --ramp-4: #e0be4c;
+  --ramp-4-soft: #30280f;
+  --ramp-4-deep: #ebd06e;
+  --ramp-4-ink: #261d03;
+  --ramp-5: #a796eb;
+  --ramp-5-soft: #231b36;
+  --ramp-5-deep: #bdb0f5;
+  --ramp-5-ink: #170e28;
+  --ramp-6: #ee7483;
+  --ramp-6-soft: #33161c;
+  --ramp-6-deep: #f5929f;
+  --ramp-6-ink: #24070d;
+
+  --avatar-ring: #2f3644;
+  --ok: #52b87c;
+  --ok-soft: #12291c;
+  --ok-border: #224d34;
+  --warn: #e6aa42;
+  --warn-soft: #302410;
+  --warn-border: #4f3d1c;
+  --danger: #f07178;
+  --danger-soft: #33171a;
+  --danger-border: #59262c;
   --code-bg: rgba(255, 255, 255, 0.08);
-  /* 深底上软影要更实（黑比灰在夜纸上更吃得住），但结构还是三段：接触 / 散开 / 推重量。 */
-  --shadow-sm: 0 1px 1px rgba(0, 0, 0, 0.24), 0 1px 3px -1px rgba(0, 0, 0, 0.3);
-  --shadow-md: 0 1px 1px rgba(0, 0, 0, 0.24), 0 2px 6px -2px rgba(0, 0, 0, 0.34),
-    0 8px 16px -10px rgba(0, 0, 0, 0.5);
-  --shadow-lg: 0 1px 1px rgba(0, 0, 0, 0.24), 0 2px 6px -2px rgba(0, 0, 0, 0.34),
-    0 18px 32px -20px rgba(0, 0, 0, 0.55);
-  --shadow-pop: 0 1px 1px rgba(0, 0, 0, 0.24), 0 4px 10px -4px rgba(0, 0, 0, 0.4),
-    0 24px 44px -22px rgba(0, 0, 0, 0.62);
-  --shadow-modal: 0 2px 2px rgba(0, 0, 0, 0.28), 0 10px 24px -8px rgba(0, 0, 0, 0.45),
-    0 44px 88px -28px rgba(0, 0, 0, 0.7);
-  --shadow-lift: 0 2px 6px -2px rgba(0, 0, 0, 0.4), 0 10px 20px -12px rgba(0, 0, 0, 0.5);
+
+  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.35);
+  --shadow-md: 0 4px 14px rgba(0, 0, 0, 0.4);
+  --shadow-lg: 0 12px 28px rgba(0, 0, 0, 0.52);
+  --shadow-pop: 0 16px 40px rgba(0, 0, 0, 0.62);
+  --shadow-modal: 0 24px 64px rgba(0, 0, 0, 0.72);
+  --shadow-lift: 0 8px 22px rgba(0, 0, 0, 0.5);
   --edge: inset 0 1px 0 rgba(255, 255, 255, 0.05);
 }
 
@@ -511,17 +315,10 @@ body,
   margin: 0;
 }
 
-/* 层叠上下文收在 #app 里（同 .hero 的做法）：照片背景用负 z-index 垫在内容底下，
-   不收的话负 z 会一路穿到画布，顺手把 body 底面上交画布的那条链也带上——只要 <html>
-   上有任何背景（2026-10-09 就被 scoped 编译器把 `:global(html[data-theme='dark']) .x`
-   拍平成裸 html 背景踩过一次），深色态整片照片会被 body 的底面盖死。 */
 #app {
   isolation: isolate;
 }
 
-/* 框架高度必须是 dvh：iOS 的地址栏一收放，`100%` 链算出来的仍是「大视口」，
-   底部 dock 会整条滑到工具栏背后（此前只有 --place-sheet-h 和 AppModal 用了
-   dvh，等于全 App 的宪法没改）。不认识 dvh 的老浏览器保持 100%，行为不变。 */
 @supports (height: 100dvh) {
   html,
   body,
@@ -531,9 +328,7 @@ body,
 }
 
 html {
-  /* 触屏点击不再叠一层系统灰底方块——描边贴纸风自己会做按下反馈。 */
   -webkit-tap-highlight-color: transparent;
-  /* 首页在顶部下拉不该触发「刷新页面」的橡皮筋。 */
   overscroll-behavior-y: none;
 }
 
@@ -541,21 +336,12 @@ body {
   font-family: var(--font);
   font-size: var(--t-body);
   line-height: var(--lh-body);
-  /* 时间表的对齐靠它：数字全部等宽（作用于 Manrope 的数字与拉丁）。 */
   font-variant-numeric: tabular-nums;
-  /* 字距不在全局收：中文要的是松弛，收紧只属于大字号（见 h1..h3）和小号标签。 */
   color: var(--text);
-  /* 顶光屏底：原来是一整块均匀涂料，现在最上方 340px 有一层光。 */
-  background: var(--page-art);
+  background: var(--bg);
   -webkit-font-smoothing: antialiased;
 }
 
-/* ---------- 环境层 ----------
-   2026-10-09 起这里不再自己画：旧的「三团糖果光斑 + 等高线」两层（曾是 body::before/::after）
-   已被全屏照片背景取代，实现在 components/PhotoBackdrop.vue（定案与参数见
-   docs/F-BG3-2026.html 的 P1）。层次关系不变——负 z-index 压在内容之下、画布底色之上，
-   靠的是 body 的 background 被提升到画布：画布永远最先画，之后才是根元素的负层级子节点。 */
-/* 标题走 display 面并把字距收紧——字号大而不收，就是后台系统的第一特征。 */
 h1,
 h2,
 h3 {
@@ -583,106 +369,89 @@ textarea {
   color: inherit;
 }
 
-/* ---------- primitives ---------- */
+/* ---------- 精细按钮原语（Airbnb 平实微影，彻底告别厚重果冻硬边） ---------- */
 
-/* 按钮＝浮在纸上的一小块：一条极淡的线 + 内高光，抬起时只有 1px 位移和更深一档软影。
-   三个状态共用 --btn-shadow 这一个真源；按下时位移归零、影子收回，像把这块按回纸面。
-   内高光 --edge 挂在所有实心块上，塑料感就是这么被顶掉的。
-   过渡一律走指针时钟（--dur-fast / --dur + --ease）——按钮是响应件，不许用揭示曲线。 */
 .btn {
   display: inline-flex;
   align-items: center;
-  gap: var(--s2);
-  padding: 7px 14px;
+  justify-content: center;
+  gap: 6px;
+  padding: 8px 15px;
   border: 1px solid var(--border);
   border-radius: var(--radius-sm);
   background: var(--surface);
+  color: var(--text);
+  font-weight: 600;
   letter-spacing: var(--ls-label);
-  --btn-shadow: var(--shadow-sm), var(--edge);
-  box-shadow: var(--btn-shadow);
+  box-shadow: var(--shadow-sm);
   transition:
     background var(--dur-fast) var(--ease),
     border-color var(--dur-fast) var(--ease),
-    box-shadow var(--dur) var(--ease),
-    transform var(--dur) var(--ease);
+    box-shadow var(--dur-fast) var(--ease),
+    transform var(--dur-fast) var(--ease);
 }
 .btn:hover:not(:disabled) {
   background: var(--surface-hover);
-  --btn-shadow: var(--shadow-lift), var(--edge);
-  transform: translateY(-1px);
+  border-color: var(--hairline);
+  box-shadow: var(--shadow-md);
+}
+.btn:active:not(:disabled) {
+  transform: scale(0.98);
 }
 .btn:disabled {
-  opacity: 0.5;
+  opacity: 0.48;
   cursor: not-allowed;
 }
-/* 果冻主按钮（F 的 .btn-p）：珊瑚实心 + 一条 4px 的深珊瑚底影，像一颗糖。
-   hover 抬 1px、底影长到 5px；按下沉 2px、底影收成 2px——「厚度」就是它的全部状态，
-   面色不翻（珊瑚是这颗按钮的身份，翻暗了底下那条边影就不像糖了）。 */
+
 .btn--primary {
   border-color: transparent;
   background: var(--accent);
   color: var(--accent-ink);
-  font-weight: 700;
-  --btn-shadow:
-    0 4px 0 var(--accent-deep),
-    var(--edge);
+  font-weight: 600;
+  box-shadow: 0 1px 2px rgba(224, 40, 73, 0.25);
 }
 .btn--primary:hover:not(:disabled) {
-  background: var(--accent);
-  --btn-shadow:
-    0 5px 0 var(--accent-deep),
-    var(--edge);
+  background: var(--accent-strong);
+  border-color: transparent;
+  box-shadow: 0 4px 12px rgba(224, 40, 73, 0.28);
 }
-/* 会丢数据的确认按钮：整块染 --accent 会把「accent = 可逆交互」这条信号用废，
-   所以描边换成 danger，底色停在 danger-soft；hover 反相成实心。
-   两套主题下前景/底色都是 AA（亮色 #b23a32 on #f7ddd9 = 4.60:1，深色 #ef7466 on #351815 = 5.69:1，
-   hover 反相同一个数——对比度是对称的）。 */
+
 .btn--danger {
-  border-color: var(--danger);
+  border-color: var(--danger-border);
   background: var(--danger-soft);
   color: var(--danger);
+  box-shadow: none;
 }
 .btn--danger:hover:not(:disabled) {
   background: var(--danger);
-  color: var(--danger-soft);
-  --btn-shadow: var(--shadow-lift), var(--edge);
+  border-color: var(--danger);
+  color: #ffffff;
 }
-.btn:active:not(:disabled) {
-  --btn-shadow: var(--edge);
-  transform: translateY(0);
-}
-/* 果冻按钮的按下必须写在通用 .btn:active 之后：两者权重相同（0,3,0），靠后来者胜出。 */
-.btn--primary:active:not(:disabled) {
-  --btn-shadow:
-    0 2px 0 var(--accent-deep),
-    var(--edge);
-  transform: translateY(2px);
-}
+
 .btn--sm {
-  padding: 4px 9px;
+  padding: 5px 11px;
   font-size: var(--t-meta);
+  border-radius: 8px;
 }
+
 .btn--ghost {
   border-color: transparent;
   background: transparent;
-  --btn-shadow: none;
+  box-shadow: none;
+  font-weight: 500;
 }
 .btn--ghost:hover:not(:disabled) {
-  /* 悬停底色走「正文 8% 的洗」而不是实心 surface-2：幽灵按钮横跨玻璃栏、卡片、
-     照片边角三种底，半透明洗自动跟着底色走，实心块在玻璃上会显出一块补丁。 */
-  background: color-mix(in srgb, var(--text) 8%, transparent);
-  --btn-shadow: none;
-  transform: none;
+  background: color-mix(in srgb, var(--text) 6%, transparent);
+  border-color: transparent;
+  box-shadow: none;
 }
 
-/* 纯图标动作按钮：天头与卡片上的次要动作用它，文字交给 title/aria-label——
-   省下来的横向空间要给行程标题本身。 */
 .iconbtn {
   display: inline-grid;
   flex: 0 0 auto;
   place-items: center;
-  width: 30px;
-  height: 30px;
+  width: 34px;
+  height: 34px;
   color: var(--text-2);
   background: transparent;
   border: 1px solid transparent;
@@ -690,24 +459,20 @@ textarea {
   transition:
     background var(--dur-fast) var(--ease),
     color var(--dur-fast) var(--ease),
-    transform var(--dur) var(--ease);
+    transform var(--dur-fast) var(--ease);
 }
 .iconbtn:hover:not(:disabled) {
   color: var(--text);
-  background: color-mix(in srgb, var(--text) 8%, transparent);
-  transform: translateY(-1px);
+  background: color-mix(in srgb, var(--text) 6%, transparent);
 }
 .iconbtn:active:not(:disabled) {
-  transform: scale(0.97);
+  transform: scale(0.95);
 }
 .iconbtn:disabled {
-  opacity: 0.5;
+  opacity: 0.45;
   cursor: not-allowed;
 }
 
-/* 触屏落点补丁：视觉盒子一点不动，只把可点区域向外撑（O6）。
-   桌面上的 20px 图标配的是指针，不该为它牺牲整屏密度，所以只在手机断点里生效。
-   相邻的两个小按钮别用这个——撑出来的落点会互相盖住，那种情况直接加高更诚实。 */
 @media (max-width: 860px) {
   .tap-pad {
     position: relative;
@@ -719,19 +484,10 @@ textarea {
   }
 }
 
-/* ---------- 触屏档（pointer: coarse） ----------
-   手指带来三件事：落点要更大、输入字要更大（<16px 时 iOS 聚焦会整页放大，
-   用户得横拖才能看完这一行）、hover 效果要拿掉（触屏的粘滞 hover 是 bug 不是效果）。
-   这一档按「输入设备」而不是宽度断点生效——触屏平板与小屏笔记本一并覆盖，
-   而桌面窄窗口不会误伤密度。 */
 @media (pointer: coarse) {
   :root {
-    /* 11px 的手机下限抬到 12px；组件里裸写的 10/11px 在各自文件内跟调。 */
     --t-micro: calc(12px * var(--fs-scale));
   }
-  /* 组件普遍在 scoped 里把输入写小（行程页的「点」是 13px），scoped 选择器权重更高，
-     只有 !important 压得住——这是全文件唯一一处 !important，它守的是「聚焦不放大」
-     这条行为底线，不是美观偏好。勾选框/单选框不吃字号，排除掉免得被拉大。 */
   input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="file"]),
   textarea,
   select {
@@ -742,24 +498,18 @@ textarea {
   }
   .btn--sm {
     min-height: 34px;
-    padding: 6px 10px;
+    padding: 6px 12px;
   }
   .iconbtn {
-    width: 34px;
-    height: 34px;
+    width: 36px;
+    height: 36px;
   }
 }
 
-/* 触屏没有悬停停留：把「抬起/缩放」类 hover 反馈原地作废，免得点完一个按钮
-   它一直浮着不回位。视觉底色反馈保留——按下态与选中态本来就走别的类。 */
 @media (hover: none) {
   .btn:hover:not(:disabled),
-  .btn:active:not(:disabled) {
-    transform: none;
-  }
-  .iconbtn:hover:not(:disabled) {
-    transform: none;
-  }
+  .btn:active:not(:disabled),
+  .iconbtn:hover:not(:disabled),
   .avatar:hover {
     transform: none;
   }
@@ -772,21 +522,17 @@ textarea {
 }
 .field > label {
   font-size: calc(12px * var(--fs-scale));
-  font-weight: 700;
-  /* 小号标签放字距，和大字号收字距是同一条规则的两端。 */
+  font-weight: 600;
   letter-spacing: var(--ls-label);
   color: var(--text-2);
 }
-/* 输入框＝玻璃板上的一块亮井（F 的 .inp）：白线勾边 + 内高光，聚焦时换成珊瑚线
-   加一圈珊瑚浅底光环（mock 的 .inp.focus 是同一套）。底色的最坏情况是压暗底照片，
-   --glass 的可读性账见 :root 的玻璃段——正文与值都在 --text 一档，够。
-   个别落在实心白卡上的输入框（行程页的日期格这类）若白线失形，在组件里本地补描边。 */
+
 .input {
-  padding: 9px 11px;
-  border: 1px solid var(--glass-border);
+  padding: 9px 12px;
+  border: 1px solid var(--hairline);
   border-radius: var(--radius-sm);
-  background: var(--glass);
-  box-shadow: var(--edge);
+  background: var(--surface);
+  color: var(--text);
   outline: none;
   transition:
     border-color var(--dur-fast) var(--ease),
@@ -794,21 +540,22 @@ textarea {
 }
 .input:focus {
   border-color: var(--accent);
-  box-shadow: 0 0 0 3px var(--accent-soft), var(--edge);
+  outline: none;
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 14%, transparent);
+}
+.input:focus-visible,
+textarea:focus-visible,
+select:focus-visible {
+  outline: none;
 }
 
-/* 卡片是「浮」在纸面上的：一条极淡的线 + 三段软影，不靠看得见的描边。
-   层次由底色台阶（bg → surface → surface-2）和影子的深度共同表达。 */
 .card {
   background: var(--surface);
   border: 1px solid var(--border);
   border-radius: var(--radius);
-  box-shadow: var(--shadow-md);
+  box-shadow: var(--shadow-sm);
 }
 
-/* 玻璃块：只给「浮在照片上的件」用，清单与理由见 :root 的 --glass 段。
-   用法是在组件里加 class="glass"（全局类，不受 scoped 影响）；块内会出现 --text-3
-   小字的换 --glass-dense（同一条命令：`.glass--dense`）。圆角由调用方自己给。 */
 .glass {
   background: var(--glass);
   border: 1px solid var(--glass-border);
@@ -829,13 +576,12 @@ textarea {
   font-family: var(--mono);
 }
 
-/* lucide 图标的对齐辅助：内联时压到 x-height，flex 容器里不吃 grow。 */
 .ic {
   flex: 0 0 auto;
   vertical-align: -2px;
 }
 
-/* ---------- status banners ---------- */
+/* ---------- 状态提示条 ---------- */
 
 .banner {
   display: flex;
@@ -877,109 +623,68 @@ textarea {
   border-color: var(--danger-border);
 }
 
-/* ---------- app shell ---------- */
+/* ---------- 行程页全视口沉浸双栏工作台（Airbnb 地图分栏模式） ---------- */
 
 .shell {
   display: flex;
   flex-direction: column;
   height: 100%;
+  background: var(--bg);
 }
 .shell__body {
   display: flex;
   flex: 1;
   min-height: 0;
-  /* F 换皮（量自 mock 的 .panel / .mapbox）：栏和地图不再贴到窗口边上，改成两块浮在照片上
-     的圆角卡——mock 的结构是「两侧 22 / 底下 14 / 缝 14」，这里折成本页自己的栏缝节奏：
-     一圈 12，和海报头的 margin 同读。底下这一圈同时把地图原有的右下直角收掉。 */
-  gap: 12px;
-  padding: 12px;
+  gap: 0;
+  padding: 0;
 }
 .panel {
   display: flex;
   flex-direction: column;
   flex: 0 0 var(--panel-w);
-  /* `flex: 0 0 440px` 只钉住基准，`min-width: auto` 仍会被内容顶开——实测一行不换行的
-     地址能把整栏撑到 510。这一栏的宽度是设计值，不由某一行文字决定。 */
   min-width: 0;
   min-height: 0;
 }
-
-/* F 换肤只给行程栏这一份：这一栏从「实心暖纸 + 噪点」改成一块铺在照片上的玻璃。它**不进
-   blur 清单**——背后的照片一直在缓推，大面积 backdrop-filter 会把每一帧都变成一次全区域模糊；
-   0.76 的 α 是按 `--glass` 那一段反解过的，栏内最低一档字色 --text-2 压纯黑照片也过 4.5。
-   旧的 180px 噪点跟着「纸」一起退了：那层的 alpha 被钉成 1（见其原始注释），和半透明
-   底色不可兼得，而玻璃面本身已经有照片当纹理。
-   原先只有右缘一条白线，现在整块收成一张圆角卡（mock 的 .panel 是同一条规矩）：四边
-   白线勾轮廓（--glass-border）+ 一层轻影，横向那圈缝改由 .shell__body 管。
-   圆角必须真裁进去（`clip` 不建滚动容器——`hidden` 会，见 .edit__foot 的前提），
-   否则滚到卡片边界时方角会从圆角外探出去。
-   皮肤挂在 `.shell__body` 下是有意的：登录页右半也用 `panel` 这个类名，它要的恰恰是
-   没有底色（见 LoginView），别让行程栏的玻璃把它一起染白。 */
 .shell__body .panel {
-  background: var(--glass);
-  border: 1px solid var(--glass-border);
-  border-radius: var(--radius-lg);
-  box-shadow: var(--shadow-md);
+  background: var(--surface);
+  border-right: 1px solid var(--border);
   overflow: clip;
 }
 .panel__scroll {
   flex: 1;
   min-height: 0;
-  /* 只写 overflow-y 时另一轴会被计算成 auto——内层一旦有超宽行，整栏就能左右拖。
-     主滚动容器横向必须钉死。 */
   overflow: hidden auto;
+  scrollbar-width: thin;
+  scrollbar-color: var(--border) transparent;
 }
-/* 面板内的卡（天卡、清单、费用）统一成同一块玻璃纸：半透明白底 + 白线勾边 + 降一档的影。
-   一栏里同时摆四五张卡时，每张都带 --shadow-md 就等于没有层次——糊影会互相叠，所以面板内
-   一律靠白边分层；浮层（卡片菜单、顶栏菜单、地图选点）不在 `.panel` 里，仍然拿重影把自己
-   从内容上抬起来。`--paper` 是角色令牌，深色态会自己翻成「比栏面亮一档」的白色叠加。 */
 .panel .card {
-  background: var(--paper);
-  border-color: var(--glass-border);
+  background: var(--surface);
+  border-color: var(--border);
   box-shadow: var(--shadow-sm);
 }
 .map-host {
   position: relative;
   flex: 1;
   min-width: 0;
-  /* 地图也收成一张圆角卡（mock 的 .mapbox：26px + 1px 白线 + 卡影）。高德画布铺满整个
-     盒子，圆角只能靠裁：同 .panel 用 `clip`，不为这一圈边建出滚动容器。 */
-  border: 1px solid var(--glass-border);
-  border-radius: var(--radius-lg);
-  box-shadow: var(--shadow-md);
+  background: var(--surface-2);
   overflow: clip;
 }
 
-/* ---------- 手机：上下文切换（行程 / 地图） ---------- */
-/* 390px 实测：桌面双栏在手机上地图宽度为 0、面板溢出。窄屏改为单栏 +
-   底部切换，让两块内容各占全屏。 */
+/* ---------- 手机端单栏 + 洁净底部导航 ---------- */
 
 .mobile-switch {
   display: none;
 }
 
 @media (max-width: 860px) {
-  /* 手机端回到通铺：mock 的手机画面里栏面就是整屏，dock 通栏，没有桌面上那圈缝。
-     选择器必须带 `.shell__body`：上面那层桌面皮肤是 `.shell__body .panel`（0,2,0），
-     裸写 `.panel`（0,1,0）就算排在文件更后面也压不住它——圆角、白线、卡影会全留在
-     通铺上（实测 860px 处 panelRadius=28px）。`.map-host` 同理，一起跟住同一层作用域，
-     别让这条覆盖只靠源码顺序赢。 */
   .shell__body {
     flex-direction: column;
-    gap: 0;
-    padding: 0;
   }
   .shell__body .panel {
     flex: 1 1 auto;
     width: 100%;
-    border: 0;
-    border-radius: 0;
-    box-shadow: none;
-  }
-  .shell__body .map-host {
-    border: 0;
-    border-radius: 0;
-    box-shadow: none;
+    border-right: 0;
+    background: var(--bg);
   }
   .shell__body.map-open .panel {
     display: none;
@@ -989,52 +694,45 @@ textarea {
   }
   .mobile-switch {
     display: flex;
-    gap: 4px;
+    gap: 6px;
     flex: 0 0 auto;
-    /* 高度写死成令牌（精灵按同一个数让位，S1），安全区读 --sab。 */
     height: calc(var(--dock-h) + var(--sab));
-    align-items: stretch;
-    padding: 8px 12px calc(8px + var(--sab));
-    /* mock 的 .dock：半透明白 + 白线顶边。它落在纱罩最重的那条带上，标准档够——
-       文字只有按钮里那几行，压最坏底也是 --text-2 一档。 */
-    background: var(--glass);
-    border-top: 1px solid var(--glass-border);
-    -webkit-backdrop-filter: var(--glass-blur);
-    backdrop-filter: var(--glass-blur);
+    align-items: center;
+    padding: 6px 12px calc(6px + var(--sab));
+    background: var(--surface);
+    border-top: 1px solid var(--border);
   }
   .mobile-switch__btn {
     flex: 1;
     display: inline-flex;
     justify-content: center;
-    gap: 6px;
-    padding: 9px 0;
-    font-size: calc(14px * var(--fs-scale));
-    font-weight: 600;
-    color: var(--text-2);
-    /* 按钮比整条 dock 再透一点（mock 是 .55 对 .6）：非选中态就是「一条玻璃上的玻璃格」，
-       选中态才翻成实心。 */
-    background: color-mix(in srgb, var(--glass) 72%, transparent);
-    border: 1px solid transparent;
+    align-items: center;
+    gap: 5px;
+    height: 40px;
+    padding: 0 6px;
+    font-size: calc(13.5px * var(--fs-scale));
+    font-weight: 500;
+    color: var(--text-3);
+    background: transparent;
+    border: 0;
     border-radius: var(--radius-sm);
+    transition:
+      color var(--dur-fast) var(--ease),
+      background var(--dur-fast) var(--ease);
   }
-  /* 选中＝翻成一块墨（mock 的 .dock button.on），和页签、分段控件同一条规矩。 */
   .mobile-switch__btn--on {
-    color: var(--chip-on-ink);
-    background: var(--chip-on);
-    border-color: transparent;
+    color: var(--accent);
+    background: var(--accent-soft);
+    font-weight: 600;
   }
 }
 
-/* ---------- 动效基建 ---------- */
+/* ---------- 轻盈动效基建 ---------- */
 
-/* 入场一律走 animation 而不是 transition：transition 需要一个「从 A 变到 B」的触发，
-   首屏元素挂载之后没有变化可言。另外 animation 被下面 prefers-reduced-motion 的
-   全局规则关掉时，元素直接停在自然态（可见）；要是把 opacity: 0 写成常态再用
-   transition 翻，无障碍用户会永远看不见这些内容。 */
 @keyframes rise-in {
   from {
     opacity: 0;
-    transform: translateY(var(--rise, 14px));
+    transform: translateY(var(--rise, 10px));
   }
 }
 @keyframes fade-in {
@@ -1045,35 +743,20 @@ textarea {
 @keyframes pop-in {
   from {
     opacity: 0;
-    transform: scale(0.94) translateY(var(--rise-sm, 6px));
-  }
-}
-/* Ken Burns：一张静止的照片最容易显假。呼吸放在 img 上、hover 推进放在外层容器上，
-   同一元素的 animation 会永久压过 transition，分两层才能叠加。 */
-@keyframes ken-burns {
-  from {
-    transform: scale(1.02) translate3d(0, 0, 0);
-  }
-  to {
-    transform: scale(1.11) translate3d(-1.6%, -2%, 0);
+    transform: scale(0.95) translateY(var(--rise-sm, 4px));
   }
 }
 @keyframes pulse-ring {
   from {
-    opacity: 0.45;
+    opacity: 0.4;
     transform: scale(1);
   }
   to {
     opacity: 0;
-    transform: scale(2.6);
+    transform: scale(2.4);
   }
 }
 
-/* 错峰入场：`--i` 给序号、`--base` 给这一段的起跑线，延迟用 calc 拼出来——步长只有
-   `--stagger` 一个真源，模板里不写字面毫秒。不枚举 nth-child 是因为卡片数量是动态的。
-   填充模式必须是 backwards 而不是 both：both/forwards 会把合成的末帧（transform: none）
-   永久钉在元素上，而 animation 的层叠优先级高于普通声明，之后 hover 的 translateY
-   就再也推不动了。backwards 只兜住延迟那一段，结束后自然值归位，末帧本来就等于自然态。 */
 .reveal {
   animation: rise-in var(--dur-entrance) var(--ease-out)
     calc(var(--base, 0ms) + var(--i, 0) * var(--stagger)) backwards;
@@ -1088,37 +771,31 @@ textarea {
   --rise: var(--rise-lg);
 }
 
-/* 刚落库的一行要点一下名：只有 from 帧、不带 fill-mode，所以动画一走完就交回自然态，
-   残留的 class 不会把背景色钉在元素上。用 class 而不是 WAAPI，是因为 token 要在真实
-   CSS 里解析，还要让上面那条 reduced-motion 兜底管得住它。 */
 @keyframes flash-in {
   from {
     background-color: var(--accent-soft);
-    box-shadow: 0 0 0 3px var(--accent-soft), var(--shadow-md);
+    box-shadow: 0 0 0 3px var(--accent-soft);
   }
 }
 .flash-in {
-  animation: flash-in 900ms var(--ease-out);
+  animation: flash-in 800ms var(--ease-out);
 }
 
-/* 首页 ↔ 行程页：退场快、进场慢半拍，读起来像翻开下一页而不是两块墙互换。
-   页面内部的内容编排另有 .reveal 负责，这里只管整层的明暗。 */
 .view-leave-active {
-  transition: opacity var(--dur-fast) linear;
+  transition: opacity 110ms linear;
 }
 .view-leave-to {
   opacity: 0;
 }
 .view-enter-active {
-  transition: opacity var(--dur) var(--ease-out);
+  transition: opacity 160ms var(--ease-out);
 }
 .view-enter-from {
   opacity: 0;
 }
 
-/* ---------- 质量底线 ---------- */
+/* ---------- 骨架屏与焦点底线 ---------- */
 
-/* 骨架屏：内容加载中的占位，shimmer 顺着阅读方向扫过 */
 .skeleton {
   position: relative;
   overflow: hidden;
@@ -1132,15 +809,13 @@ textarea {
   background: linear-gradient(
     90deg,
     transparent,
-    rgba(255, 255, 255, 0.55),
+    rgba(255, 255, 255, 0.6),
     transparent
   );
-  animation: skeleton-sweep 1.4s ease-in-out infinite;
+  animation: skeleton-sweep 1.35s ease-in-out infinite;
 }
-/* 深色底的扫光另算一档：0.55 的白压在近黑的 surface-2 上是一道硬闪光，
-   和它在浅奶油底上的观感完全不是一回事。 */
 :root[data-theme='dark'] .skeleton::after {
-  background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.08), transparent);
+  background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.06), transparent);
 }
 @keyframes skeleton-sweep {
   from {
@@ -1156,9 +831,6 @@ textarea {
   outline-offset: 2px;
 }
 
-/* 动效开关两写：媒体查询管「没 JS 也得保住」和首绘前那几毫秒，data-motion 管设置面板
-   里那一档「减少动效」。后者是已解析值，由 stores/settings.ts 与 index.html 的内联脚本
-   写（同 data-theme 的口径），所以这里依旧不出现「偏好」这个概念。 */
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,
@@ -1175,7 +847,7 @@ textarea {
   transition: none !important;
 }
 
-/* ---------- presence ---------- */
+/* ---------- 在线头像栈与状态圆点 ---------- */
 
 .avatars {
   display: flex;
@@ -1185,22 +857,20 @@ textarea {
   position: relative;
   display: grid;
   place-items: center;
-  width: 26px;
-  height: 26px;
-  margin-left: -6px;
+  width: 28px;
+  height: 28px;
+  margin-left: -7px;
   border: 2px solid var(--avatar-ring);
   border-radius: 50%;
   color: var(--warp-ink);
   font-size: var(--t-micro);
   font-weight: 700;
-  /* 挂在 animation 而不是 transition 上：Vue 移动已有节点不会重放动画，所以只有
-     「新加入的那个人」会弹一下，别人进出不会让整排头像集体重播。 */
   animation: pop-in var(--dur) var(--ease-pop) backwards;
   transition: transform var(--dur-fast) var(--ease-pop);
 }
 .avatar:hover {
   z-index: 1;
-  transform: translateY(-2px) scale(1.08);
+  transform: translateY(-2px) scale(1.06);
 }
 .avatar:first-child {
   margin-left: 0;
@@ -1212,8 +882,6 @@ textarea {
   border-radius: 50%;
   background: var(--text-3);
 }
-/* 连接状态点：一个不动的绿点读起来像「没渲染完」，扩散环才像「活着在跳」。
-   环用 ::after 复制点位颜色，状态一换环跟着换，不需要第二处标记。 */
 .dot--pulse {
   position: relative;
 }

@@ -123,10 +123,24 @@ function onEnter(e: KeyboardEvent) {
   submit()
 }
 
+/** 拦截多行粘贴：原生单行 input 会吞掉换行符，导致「粘贴多行批量添加」失效。 */
+function onPaste(e: ClipboardEvent) {
+  const raw = e.clipboardData?.getData('text') ?? ''
+  if (!/[\r\n]/.test(raw)) return
+  const lines = raw
+    .split(/\r?\n/)
+    .map((t) => t.trim())
+    .filter(Boolean)
+  if (lines.length <= 1) return
+  e.preventDefault()
+  store.checklistAdd(lines)
+  draft.value = ''
+}
+
 /** 一行一条地粘贴进来，就当成一次批量添加：省得从备忘录里复制十行要点十次。 */
 function submit() {
   const texts = draft.value
-    .split('\n')
+    .split(/\r?\n/)
     .map((t) => t.trim())
     .filter(Boolean)
   if (!texts.length) return
@@ -267,6 +281,7 @@ function remove(item: ChecklistItem) {
         maxlength="120"
         placeholder="添加一项，按回车确认；粘贴多行可一次添加多项"
         @keydown.enter="onEnter"
+        @paste="onPaste"
       />
       <button class="btn btn--sm" type="button" :disabled="!draft.trim()" @click="submit">
         添加
@@ -474,12 +489,7 @@ function remove(item: ChecklistItem) {
   height: 20px;
   padding: 0;
   color: transparent;
-  /* 方框面走重玻璃那一档：实色 --surface 在半透明卡上是一块补丁。 */
-  background: var(--glass-dense);
-  /* 这一枚是全站唯一不许用发丝边的描边：20px 的空方框里没有一个字，可交互性全靠这条线本身，
-     而 `--hairline` 压在白纸上只有约 1.25:1，远低于 WCAG 对控件边界的 3:1。
-     --text-3 是现有令牌里最浅的一档能过 3:1 的灰（对白 5.3:1、对 --surface-2 4.68:1），
-     1.5px 的它读起来仍是"淡灰方框"而不是原来那枚墨线贴纸。 */
+  background: var(--surface);
   border: 1.5px solid var(--text-3);
   border-radius: var(--radius-sm);
   cursor: pointer;

@@ -12,7 +12,9 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import math
 import random
+import re
 import time
 from dataclasses import dataclass
 from typing import Any
@@ -28,6 +30,14 @@ from app.amap.errors import (
     raise_for_infocode,
 )
 from app.config import settings
+
+_KEY_REDACT_RE = re.compile(r"([?&]key=)[^&\s'\"]+", re.IGNORECASE)
+_INT_RE = re.compile(r"^-?\d+$")
+_NONNEG_INT_RE = re.compile(r"^\d+$")
+
+
+def _redact_key(text: str) -> str:
+    return _KEY_REDACT_RE.sub(r"\1***", text)
 
 logger = logging.getLogger("tourplan.amap")
 
@@ -119,28 +129,30 @@ class WeatherCast:
 def _origin_id_offset(raw_ids: list[str], n: int) -> int:
     """Detect whether Amap's ``origin_id`` is 0-based or 1-based.
 
-    The docs are ambiguous and a partial response makes positional fallback
-    wrong, so the base is inferred once per response. Confirmed against a live
-    payload in M5; if it ever disagrees, this is the single place to fix.
+    高德 /v3/distance 固定为 1-based（"1".."n"）。即使返回条数少于请求数（丢失条目），
+    只要没有出现 0 就应按 1-based 映射，避免少返条目时误判为 0-based 导致整列错位并污染 90 天缓存。
     """
-    nums = sorted(int(x) for x in raw_ids if x.isdigit())
+    nums = sorted(int(x) for x in raw_ids if x.isascii() and x.isdigit())
     if not nums:
         return 0
-    if nums[0] == 0:
+    if 0 in nums:
         return 0
-    if nums[0] == 1 and len(nums) == n:
-        return 1
-    return 0
+    return 1
 
 
 def _parse_coord(value: Any) -> Coord | None:
     """Amap returns coordinates as "lng,lat" strings, or [] when absent."""
     if isinstance(value, str) and "," in value:
         try:
-            lng, lat = value.split(",", 1)
-            return (float(lng), float(lat))
+            lng_s, lat_s = value.split(",", 1)
+            lng, lat = float(lng_s), float(lat_s)
         except ValueError:
             return None
+        if not (math.isfinite(lng) and math.isfinite(lat)):
+            return None
+        if not (-180.0 <= lng <= 180.0 and -90.0 <= lat <= 90.0):
+            return None
+        return (lng, lat)
     return None
 
 
@@ -151,12 +163,17 @@ class AmapWebClient:
         self._timeout = settings.amap_timeout_s
         self._bucket = _TokenBucket(settings.amap_qps_limit)
         self._sem = asyncio.Semaphore(max(1, settings.amap_qps_limit))
+        # trust_env=False：高德直连，绝不读本机 SOCKS 代理环境变量（未装 socksio 会 500）
         self._client = httpx.AsyncClient(
             timeout=self._timeout,
             transport=transport,
             headers={"Accept": "application/json"},
+            trust_env=False,
         )
         self.calls_made = 0
+        # 逆地理解析短时缓存（约 15 米精度，5 分钟 TTL），提速连续或相近坐标点选
+        self._regeo_cache: dict[tuple[float, float], tuple[float, dict[str, str]]] = {}
+        self._regeo_inflight: dict[tuple[float, float], asyncio.Task[dict[str, str]]] = {}
 
     async def aclose(self) -> None:
         await self._client.aclose()
@@ -182,14 +199,15 @@ class AmapWebClient:
 
         last_error: AmapError | None = None
         for attempt in range(MAX_ATTEMPTS):
-            await self._bucket.acquire()
             try:
+                # 先拿并发槽位再取令牌，防止慢请求堵住并发槽位期间蓄满令牌瞬间脉冲撞限流
                 async with self._sem:
+                    await self._bucket.acquire()
                     resp = await self._client.get(url, params=query)
                 self.calls_made += 1
             except httpx.HTTPError as exc:
                 last_error = AmapTransportError(
-                    f"网络请求失败：{exc}",
+                    f"网络请求失败：{_redact_key(str(exc))}",
                     hint="检查本机网络能否访问 restapi.amap.com",
                 )
             else:
@@ -206,22 +224,30 @@ class AmapWebClient:
                             hint="可能是代理或网关插入的页面",
                         )
                     else:
-                        # THE envelope check. status is a string "1"/"0".
-                        if str(body.get("status")) == "1":
+                        if not isinstance(body, dict):
+                            last_error = AmapTransportError(
+                                "高德返回了非对象 JSON 内容",
+                                hint="可能是代理或网关插入的异常响应",
+                            )
+                        elif str(body.get("status")) == "1":
+                            # THE envelope check. status is a string "1"/"0".
                             return body
-                        infocode = str(body.get("infocode", ""))
-                        info = str(body.get("info", ""))
-                        err: AmapError
-                        if infocode:
-                            try:
-                                raise_for_infocode(infocode, info)
-                            except AmapError as raised:  # noqa: PERF203 - re-raise or retry below
-                                err = raised
                         else:
-                            err = AmapParamError(f"高德返回失败但没有 infocode：{info}", info=info)
-                        if not err.retryable:
-                            raise err
-                        last_error = err
+                            infocode = _as_str(body.get("infocode"))
+                            info = _as_str(body.get("info"))
+                            err: AmapError
+                            if infocode:
+                                try:
+                                    raise_for_infocode(infocode, info)
+                                except AmapError as raised:  # noqa: PERF203 - re-raise or retry below
+                                    err = raised
+                            else:
+                                err = AmapParamError(
+                                    f"高德返回失败但没有 infocode：{info}", info=info
+                                )
+                            if not err.retryable:
+                                raise err
+                            last_error = err
 
             if attempt < MAX_ATTEMPTS - 1 and last_error is not None and last_error.retryable:
                 delay = RETRY_BASE_DELAY * (2**attempt + random.uniform(0, 0.4))
@@ -283,35 +309,83 @@ class AmapWebClient:
 
             distance = item.get("distance")
             duration = item.get("duration")
-            # An unreachable pair comes back as distance: [] (not null) with the reason in
-            # info/infocode. _is_int already rejects null, "", [] and non-numeric strings.
-            item_ok = str(item.get("info", "")).upper() in ("OK", "") and _is_int(distance)
+            # 高德空字段常为 []：用 _as_str 避免 str([])=="[]" 误判不可达；并同时校验非负整数
+            info_text = _as_str(item.get("info")).upper()
+            item_ok = (
+                info_text in ("OK", "")
+                and _is_nonneg_int(distance)
+                and _is_nonneg_int(duration)
+            )
             out.append(
                 DistanceResult(
                     origin_index=index,
                     distance_m=int(distance) if item_ok else None,
-                    duration_s=int(duration) if _is_int(duration) else None,
+                    duration_s=int(duration) if item_ok else None,
                     ok=item_ok,
-                    infocode=None if item_ok else str(item.get("infocode") or "20800"),
+                    infocode=None if item_ok else (_as_str(item.get("infocode")) or "20800"),
                 )
             )
         return out
 
-    async def regeo(self, lng: float, lat: float) -> dict:
+    async def regeo(self, lng: float, lat: float) -> dict[str, str]:
         """逆地理编码：坐标 -> 结构化地址 + 最近的 POI 名（用于地图选点添加）。"""
+        key = (round(lng, 4), round(lat, 4))
+        now = time.monotonic()
+        hit = self._regeo_cache.get(key)
+        if hit is not None:
+            expires_at, payload = hit
+            if now < expires_at:
+                return dict(payload)
+            self._regeo_cache.pop(key, None)
+
+        task = self._regeo_inflight.get(key)
+        created = False
+        if task is None:
+            task = asyncio.create_task(self._fetch_regeo(lng, lat))
+            self._regeo_inflight[key] = task
+            created = True
+        try:
+            result = await asyncio.shield(task) if not created else await task
+        finally:
+            if created and self._regeo_inflight.get(key) is task:
+                self._regeo_inflight.pop(key, None)
+
+        if created:
+            if len(self._regeo_cache) >= 256:
+                oldest = next(iter(self._regeo_cache), None)
+                if oldest is not None:
+                    self._regeo_cache.pop(oldest, None)
+            self._regeo_cache[key] = (time.monotonic() + 300.0, dict(result))
+        return dict(result)
+
+    async def _fetch_regeo(self, lng: float, lat: float) -> dict[str, str]:
+        # radius=300 收窄周边检索半径：地图点选仅需最近地标与地址，减小报文体积提速返回
         body = await self._get(
             "/v3/geocode/regeo",
-            {"location": fmt_coord((lng, lat))},
+            {"location": fmt_coord((lng, lat)), "extensions": "all", "radius": 300},
         )
-        regeo = (body.get("regeocodes") or [{}])[0]
-        component = regeo.get("addressComponent") or {}
+        # 高德单点逆地理编码返回单数键 `regeocode`（dict）；同时兼容旧测试桩 `regeocodes`（list）
+        raw_regeo = body.get("regeocode")
+        if not isinstance(raw_regeo, dict):
+            batch = body.get("regeocodes")
+            first = batch[0] if isinstance(batch, list) and batch else None
+            raw_regeo = first if isinstance(first, dict) else {}
+        component = raw_regeo.get("addressComponent")
+        if not isinstance(component, dict):
+            component = {}
+        street_num = component.get("streetNumber")
+        if isinstance(street_num, dict):
+            street_str = _as_str(street_num.get("street")) + _as_str(street_num.get("number"))
+        else:
+            street_str = _as_str(street_num)
         district = "".join(
-            component.get(k) or "" for k in ("province", "district", "street", "streetNumber")
-        )
-        nearest = (regeo.get("pois") or [{}])[0]
+            _as_str(component.get(k)) for k in ("province", "district", "street")
+        ) + street_str
+        pois = raw_regeo.get("pois")
+        nearest = pois[0] if isinstance(pois, list) and pois and isinstance(pois[0], dict) else {}
         return {
-            "address": str(regeo.get("formatted_address") or district or "").strip(),
-            "name": str(nearest.get("name") or "").strip(),
+            "address": (_as_str(raw_regeo.get("formatted_address")) or district).strip(),
+            "name": _as_str(nearest.get("name")).strip(),
         }
 
     async def place_text(
@@ -396,8 +470,12 @@ class AmapWebClient:
             "/v3/weather/weatherInfo",
             {"city": adcode, "extensions": "all"},
         )
-        forecasts = body.get("forecasts") or []
-        first = forecasts[0] if isinstance(forecasts[0], dict) else {}
+        forecasts = body.get("forecasts")
+        first = (
+            forecasts[0]
+            if isinstance(forecasts, list) and forecasts and isinstance(forecasts[0], dict)
+            else {}
+        )
         out: list[WeatherCast] = []
         for raw in first.get("casts") or []:
             cast = _to_cast(raw)
@@ -446,8 +524,18 @@ def _is_int(value: Any) -> bool:
         return False
     if isinstance(value, int):
         return True
-    if isinstance(value, str) and value.strip().lstrip("-").isdigit():
-        return True
+    if isinstance(value, str):
+        return bool(_INT_RE.fullmatch(value.strip()))
+    return False
+
+
+def _is_nonneg_int(value: Any) -> bool:
+    if isinstance(value, bool):
+        return False
+    if isinstance(value, int):
+        return value >= 0
+    if isinstance(value, str):
+        return bool(_NONNEG_INT_RE.fullmatch(value.strip()))
     return False
 
 

@@ -26,40 +26,51 @@ const inputEl = ref<HTMLInputElement | null>(null)
 defineExpose({ focus: () => inputEl.value?.focus() })
 
 let timer: ReturnType<typeof setTimeout> | null = null
+let searchSeq = 0
+let activeController: AbortController | null = null
 
 function onInput() {
   if (timer) clearTimeout(timer)
   const q = keyword.value.trim()
   if (!q) {
+    searchSeq += 1
+    activeController?.abort()
+    activeController = null
+    busy.value = false
     results.value = []
     open.value = false
     failure.value = null
     return
   }
-  // 300 ms: long enough to collapse a burst of keystrokes into one call, short enough
-  // that it still feels like autocomplete. /inputtips is the cheap endpoint.
   timer = setTimeout(() => void search(q), 300)
 }
 
 async function search(q: string) {
+  const seq = ++searchSeq
+  activeController?.abort()
+  const controller = new AbortController()
+  activeController = controller
   busy.value = true
   failure.value = null
   try {
     const params = new URLSearchParams({ keyword: q })
     if (props.city) params.set('city', props.city)
-    const data = await apiFetch<{ tips: Poi[] }>(`/api/poi/tips?${params}`)
-    // A late response for a stale keystroke must not overwrite the current one.
-    if (q !== keyword.value.trim()) return
+    const data = await apiFetch<{ tips: Poi[] }>(`/api/poi/tips?${params}`, {
+      signal: controller.signal,
+    })
+    if (seq !== searchSeq || q !== keyword.value.trim()) return
     results.value = data.tips
     activeIndex.value = data.tips.length ? 0 : -1
     open.value = data.tips.length > 0
   } catch (err) {
+    // 过期请求或被取消请求的报错绝不能抹掉当前新搜索结果
+    if (seq !== searchSeq || controller.signal.aborted) return
     if (err instanceof ApiError) failure.value = { message: err.message, hint: err.hint }
     else failure.value = { message: '搜索失败', hint: '' }
     results.value = []
     open.value = false
   } finally {
-    busy.value = false
+    if (seq === searchSeq) busy.value = false
   }
 }
 
@@ -92,6 +103,7 @@ function onKeydown(event: KeyboardEvent) {
 
 onBeforeUnmount(() => {
   if (timer) clearTimeout(timer)
+  activeController?.abort()
 })
 </script>
 
@@ -157,10 +169,10 @@ onBeforeUnmount(() => {
   align-items: center;
   height: 38px;
   padding: 0 12px;
-  background: var(--glass);
-  border: 1px solid var(--glass-border);
+  background: var(--surface);
+  border: 1px solid var(--hairline);
   border-radius: var(--radius);
-  box-shadow: var(--edge);
+  box-shadow: var(--shadow-sm);
   transition:
     background var(--dur-fast) var(--ease),
     border-color var(--dur-fast) var(--ease),
@@ -168,7 +180,7 @@ onBeforeUnmount(() => {
 }
 
 .search__bar:focus-within {
-  background: var(--glass-dense);
+  background: var(--surface);
   border-color: var(--accent);
   box-shadow: 0 0 0 3px var(--accent-soft);
 }
@@ -226,20 +238,18 @@ onBeforeUnmount(() => {
 .search__list {
   position: absolute;
   z-index: var(--z-pop);
-  top: calc(100% + 4px);
+  top: calc(100% + 6px);
   right: 0;
   left: 0;
   max-height: 320px;
-  padding: 4px;
+  padding: 5px;
   margin: 0;
   overflow-y: auto;
   list-style: none;
-  background: var(--glass-dense);
-  border: 1px solid var(--glass-border);
+  background: var(--surface);
+  border: 1px solid var(--border);
   border-radius: var(--radius);
-  box-shadow: var(--shadow-md);
-  -webkit-backdrop-filter: var(--glass-blur);
-  backdrop-filter: var(--glass-blur);
+  box-shadow: var(--shadow-pop);
 }
 
 .search__item {

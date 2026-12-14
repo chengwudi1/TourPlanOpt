@@ -20,17 +20,13 @@ import { summaryCover } from '@/utils/builtinCovers'
 import { formatMoney } from '@/utils/money'
 import { countdownOf, formatDateRange } from '@/utils/tripstatus'
 import { formatAgo } from '@/utils/time'
+import { safeImgUrl } from '@/utils/uuid'
 
 /**
- * 首页行程卡。`trip` 为 null 表示摘要还没回来（或这条 ID 已经不存在，父组件会把它摘掉），
- * 渲染成骨架而不是空白，避免首屏一屏跳。
+ * 首页行程画廊卡。`trip` 为 null 表示摘要还没回来，渲染成骨架避免首屏跳版。
  *
- * 整卡可点用 RouterLink 而不是 button：h3/p 塞进 button 是无效 HTML，而链接白送一个真实
- * href——中键新开、右键复制链接，对一个以分享链接为核心的应用正好。「最近打开」的记账不在
- * 这里做，由 TripView 挂载时负责：点一条打不开的分享 ID 不该留下永远点不进去的历史。
- *
- * 卡片菜单用 Teleport 挂到 body：卡片为了兜住放大后的封面带 `overflow: hidden`，
- * 一个 4 项的下拉在里面必然被裁掉。定位靠按钮的视口矩形，滚一下就让位。
+ * 整卡可点用 RouterLink：支持中键新开、右键复制链接；底部对齐（flex: 1 + margin-top: auto）
+ * 保证同一行无论有没有标签，卡片底缘信息严格齐平。
  */
 const props = defineProps<{ trip: TripSummary | null; tripId: string }>()
 
@@ -42,9 +38,7 @@ const emit = defineEmits<{
 
 const countdown = computed(() => countdownOf(props.trip?.start_date, props.trip?.end_date))
 const range = computed(() => formatDateRange(props.trip?.start_date, props.trip?.end_date))
-/** 封面两档：自己那张 > 内置默认那张（与海报头同一份散列，见 utils/builtinCovers）。
- *  摘要没回来时给空串，让骨架那一条分支自己站着。 */
-const cover = computed(() => (props.trip ? summaryCover(props.trip) : ''))
+const cover = computed(() => (props.trip ? safeImgUrl(summaryCover(props.trip)) : ''))
 
 const tags = computed(() => {
   const t = props.trip
@@ -59,7 +53,7 @@ const tags = computed(() => {
 function meta(trip: TripSummary): string {
   const bits = [trip.city]
   if (trip.day_count) bits.push(`${trip.day_count} 天`)
-  bits.push(trip.place_count ? `${trip.place_count} 个地点` : '暂无地点')
+  bits.push(trip.place_count ? `${trip.place_count} 个地点` : '暂未选点')
   return bits.filter(Boolean).join(' · ')
 }
 
@@ -81,7 +75,6 @@ const items = computed(() => {
   } else {
     list.push({ key: 'reopen', label: '恢复为规划中', icon: RotateCcw, onClick: () => emit('status', 'planning') })
   }
-  // 归档态只有一条出路：回到规划中。再补一个「取消归档」就是把同一个动作念两遍。
   if (status !== 'archived') {
     list.push({ key: 'archive', label: '归档', icon: Archive, onClick: () => emit('status', 'archived') })
   }
@@ -178,7 +171,7 @@ onBeforeUnmount(closeMenu)
         </div>
         <p class="tiny tripcard__foot">
           <span class="tripcard__ago"><Clock class="ic" :size="12" /> {{ trip ? formatAgo(trip.updated_at) : '' }}</span>
-          <span class="tripcard__go">打开<ChevronRight class="ic" :size="13" /></span>
+          <span class="tripcard__go">打开 <ChevronRight class="ic" :size="13" /></span>
         </p>
       </div>
     </RouterLink>
@@ -223,34 +216,37 @@ onBeforeUnmount(closeMenu)
 <style scoped>
 .tripcard {
   position: relative;
+  display: flex;
+  flex-direction: column;
   overflow: hidden;
+  border-radius: var(--radius-lg);
   transition:
     border-color var(--dur) var(--ease),
     box-shadow var(--dur) var(--ease),
     transform var(--dur) var(--ease);
 }
 .tripcard:hover {
-  border-color: var(--accent);
+  border-color: var(--hairline);
   box-shadow: var(--shadow-lg);
   transform: translateY(-2px);
 }
 
-/* 整张卡就是一个链接：TREK 的卡片没有「点标题才进得去」这种半吊子热区。 */
 .tripcard__hit {
   display: flex;
+  flex: 1 1 auto;
   flex-direction: column;
   width: 100%;
+  height: 100%;
   color: inherit;
   text-decoration: none;
   text-align: left;
 }
 
-/* 无照片封面走珊瑚浅底（F 的糖果系），小路线图是珊瑚墨线——跟果冻按钮同一族色。 */
 .tripcard__cover {
   position: relative;
   display: grid;
   place-items: center;
-  height: 92px;
+  aspect-ratio: 16 / 10;
   overflow: hidden;
   color: var(--accent);
   background: linear-gradient(135deg, var(--accent-soft), var(--surface-2));
@@ -258,48 +254,41 @@ onBeforeUnmount(closeMenu)
 
 .tripcard__cover--photo {
   color: transparent;
-  background: var(--surface-3);
+  background: var(--surface-2);
 }
 
 .tripcard__cover img {
   width: 100%;
   height: 100%;
   object-fit: cover;
-  transition: transform var(--dur-slow) var(--ease);
+  transition: transform 0.5s var(--ease-out);
 }
-/* 封面推近：整卡只抬 2px 太客气，照片往里走一步才有「点开看看」的邀请感。
-   圆角靠 .tripcard 的 overflow 兜，但封面带自己的 overflow 才挡得住放大后的下沿。 */
 .tripcard:hover .tripcard__cover img {
-  transform: scale(1.07);
+  transform: scale(1.04);
 }
 
 .tripcard__art {
-  width: 70%;
-  opacity: 0.5;
+  width: 68%;
+  opacity: 0.45;
 }
 
-/* 扫光交给全局 .skeleton，这里只负责铺满封面带——两处各写一套骨架动画会走形。 */
 .tripcard__skeleton {
   position: absolute;
   inset: 0;
   border-radius: 0;
 }
 
-/* 倒计时胶囊压在照片上，所以自带深色底，不跟照片明暗赌运气。
-   三档底色走 --photo-*：那组令牌刻意不跟主题反色（照片在深色态也还是那张照片），
-   白字压上去才不会只剩 2.2–2.6:1。与 HomeHero 的状态胶囊同理，共用一份。 */
 .tripcard__count {
   position: absolute;
-  top: 8px;
-  left: 8px;
-  padding: 2px 8px;
+  top: 10px;
+  left: 10px;
+  padding: 2px 9px;
   font-size: var(--t-micro);
   font-weight: 600;
   line-height: 1.6;
-  color: #fff;
+  color: #ffffff;
   background: var(--photo-scrim);
   border-radius: var(--radius-pill);
-  backdrop-filter: blur(4px);
 }
 .tripcard__count--soon {
   background: var(--photo-soon);
@@ -308,19 +297,22 @@ onBeforeUnmount(closeMenu)
   background: var(--photo-live);
 }
 .tripcard__count--past {
-  background: rgba(12, 20, 19, 0.5);
+  background: var(--photo-past);
 }
 
 .tripcard__body {
   display: flex;
+  flex: 1 1 auto;
   flex-direction: column;
-  gap: 3px;
-  padding: 11px 12px 12px;
+  gap: 5px;
+  padding: 13px 15px 14px;
 }
 
 .tripcard__title {
   overflow: hidden;
-  font-size: calc(15px * var(--fs-scale));
+  font-size: calc(15.5px * var(--fs-scale));
+  font-weight: 700;
+  color: var(--text);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -329,12 +321,13 @@ onBeforeUnmount(closeMenu)
   display: flex;
   gap: 4px;
   align-items: center;
+  margin: 0;
   overflow: hidden;
+  color: var(--text-2);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-/* 进度类信息一行带过：日期区间、清单、预算——缺哪项就不占位。 */
 .tripcard__tags {
   display: flex;
   flex-wrap: wrap;
@@ -345,19 +338,25 @@ onBeforeUnmount(closeMenu)
   display: inline-flex;
   gap: 3px;
   align-items: center;
-  padding: 1px 7px;
+  padding: 2px 8px;
   font-size: var(--t-micro);
   color: var(--text-2);
-  background: color-mix(in srgb, var(--text) 7%, transparent);
-  border: 1px solid var(--border-faint);
+  background: var(--surface-2);
   border-radius: var(--radius-pill);
 }
 
 .tripcard__foot {
   display: flex;
   align-items: center;
-  margin-top: 4px;
+  margin: auto 0 0;
+  padding-top: 8px;
   color: var(--text-3);
+}
+
+.tripcard__ago {
+  display: inline-flex;
+  gap: 4px;
+  align-items: center;
 }
 
 .tripcard__go {
@@ -365,9 +364,9 @@ onBeforeUnmount(closeMenu)
   gap: 1px;
   align-items: center;
   margin-left: auto;
+  font-weight: 600;
   color: var(--accent);
   opacity: 0;
-  /* 带方向地进来：它指着「往右走」，所以从左边 4px 滑回原位，比凭空显形更读得懂。 */
   transform: translateX(-4px);
   transition:
     opacity var(--dur) var(--ease),
@@ -380,35 +379,30 @@ onBeforeUnmount(closeMenu)
   transform: none;
 }
 
-/* 菜单按钮压在封面右上角：常驻而不是 hover 才出现，触屏没有 hover。 */
 .tripcard__more {
   position: absolute;
-  top: 6px;
-  right: 6px;
+  top: 10px;
+  right: 10px;
   z-index: var(--z-pop);
   display: grid;
   place-items: center;
-  width: 26px;
-  height: 26px;
-  color: #fff;
-  background: rgba(24, 16, 9, 0.55);
+  width: 28px;
+  height: 28px;
+  color: #ffffff;
+  background: rgba(18, 20, 24, 0.56);
   border: 0;
   border-radius: 50%;
-  backdrop-filter: blur(4px);
   transition:
     background var(--dur-fast) var(--ease),
     transform var(--dur-fast) var(--ease);
 }
 .tripcard__more:hover {
-  background: rgba(24, 16, 9, 0.8);
+  background: rgba(18, 20, 24, 0.78);
 }
 .tripcard__more:active {
   transform: scale(0.92);
 }
 
-/* Teleport 到 body 之后 scoped 样式照样跟着组件走，但位置是视口坐标（fixed）。
-   z 要跳到 notice 档：--z-pop 是「卡片内部的下拉」，挂到 body 后它会和 sticky 顶栏、
-   右下 FAB 抢层级，菜单被压在下面就没法点了。 */
 .tripcard__menu {
   position: fixed;
   z-index: var(--z-notice);
@@ -448,9 +442,6 @@ onBeforeUnmount(closeMenu)
   color: var(--danger);
 }
 
-/* ---------- 触屏 ---------- */
-/* 「进入」箭头原来只有 hover 显形——手机上主行动提示等于不存在。
-   同时作废卡片浮起与封面推近：触屏的粘滞 hover 会让最后点过的卡一直浮着。 */
 @media (hover: none) {
   .tripcard__go {
     opacity: 1;

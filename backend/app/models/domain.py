@@ -8,9 +8,36 @@ from __future__ import annotations
 
 import json
 import math
+import re
 from enum import StrEnum
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
+
+_SAFE_HEX_COLOR_RE = re.compile(r"^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$")
+
+
+def sanitize_hex_color(value: object) -> str:
+    """仅接受合法十六进制色值（#RGB/#RRGGBB/#RRGGBBAA），防 CSS background: url(...) 注入。"""
+    text = str(value or "").strip()
+    return text if _SAFE_HEX_COLOR_RE.fullmatch(text) else ""
+
+
+def validate_safe_image_url(value: object) -> str:
+    """校验图片 URL，仅允许空串、站内 /uploads|/covers 或 http(s)://，拦截 javascript:/data:。"""
+    text = str(value or "").strip()
+    if not text:
+        return ""
+    if len(text) > 500 or ".." in text:
+        raise ValueError("图片地址不合法")
+    if text.startswith(("https://", "http://", "/uploads/", "/covers/")):
+        return text
+    raise ValueError("图片地址协议不合法")
+
+
+def reject_bool_int(value: object) -> object:
+    if isinstance(value, bool):
+        raise ValueError("布尔值不能作为整数传入")
+    return value
 
 
 class TravelMode(StrEnum):
@@ -357,6 +384,11 @@ class TripCreate(BaseModel):
     start_date: str | None = None  # 'YYYY-MM-DD'; junk is ignored, never rejected
     day_start_min: int | None = None  # NULL keeps the schema default (09:00)
 
+    @field_validator("days", "day_start_min", mode="before")
+    @classmethod
+    def _no_bool_int(cls, v: object) -> object:
+        return reject_bool_int(v)
+
 
 class TripCreateResult(BaseModel):
     trip_id: str
@@ -369,7 +401,12 @@ class ParticipantUpsert(BaseModel):
     # 与 ws hello 同一条上限（= 最窄那列 messages.client_id）：两个入口必须同数。
     client_id: str = Field(min_length=1, max_length=40)
     name: str = Field(min_length=1, max_length=40)
-    color: str = ""
+    color: str = Field(default="", max_length=16)
+
+    @field_validator("color", mode="before")
+    @classmethod
+    def _clean_color(cls, v: object) -> str:
+        return sanitize_hex_color(v)
 
 
 class _CoordFields(BaseModel):
@@ -404,6 +441,11 @@ class StashCreate(_CoordFields):
     added_by: str = Field(default="", max_length=64)
     photo_url: str = Field(default="", max_length=500)
 
+    @field_validator("photo_url", mode="before")
+    @classmethod
+    def _safe_photo(cls, v: object) -> str:
+        return validate_safe_image_url(v)
+
 
 class PlaceCreate(_CoordFields):
     name: str = Field(min_length=1, max_length=120)
@@ -418,6 +460,16 @@ class PlaceCreate(_CoordFields):
     position: int | None = None
     photo_url: str = Field(default="", max_length=500)
 
+    @field_validator("duration_min", "position", mode="before")
+    @classmethod
+    def _no_bool_int(cls, v: object) -> object:
+        return reject_bool_int(v)
+
+    @field_validator("photo_url", mode="before")
+    @classmethod
+    def _safe_photo(cls, v: object) -> str:
+        return validate_safe_image_url(v)
+
 
 class ChecklistAdd(BaseModel):
     """一次可以只加一条，也可以一次灌一份模板（「一键补全常用清单」）。
@@ -427,7 +479,7 @@ class ChecklistAdd(BaseModel):
     """
 
     texts: list[str] = Field(default_factory=list, max_length=60)
-    added_by: str = ""
+    added_by: str = Field(default="", max_length=64)
 
 
 class ExpenseCreate(BaseModel):
@@ -438,6 +490,11 @@ class ExpenseCreate(BaseModel):
     paid_by: str = Field(default="", max_length=64)
     paid_by_name: str = Field(default="", max_length=60)
     split_ids: list[str] = Field(default_factory=list, max_length=EXPENSE_SPLIT_LIMIT)
+
+    @field_validator("amount_cents", mode="before")
+    @classmethod
+    def _no_bool_int(cls, v: object) -> object:
+        return reject_bool_int(v)
 
 
 class TripPatch(BaseModel):
@@ -454,3 +511,8 @@ class TripPatch(BaseModel):
     cover_url: str | None = None
     status: str | None = None
     budget_cents: int | None = None
+
+    @field_validator("budget_cents", mode="before")
+    @classmethod
+    def _no_bool_int(cls, v: object) -> object:
+        return reject_bool_int(v)

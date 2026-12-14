@@ -71,8 +71,8 @@ function runAction(toast: Toast) {
   animation: rise-in var(--dur-slow) var(--ease-out) backwards;
 }
 .toast--info {
-  background: var(--glass-dense);
-  border-color: var(--glass-border);
+  background: var(--surface);
+  border-color: var(--border);
 }
 .toast--danger {
   background: var(--danger-soft);
@@ -87,12 +87,12 @@ function runAction(toast: Toast) {
   font-size: calc(12px * var(--fs-scale));
   font-weight: 600;
   color: var(--accent-strong);
-  background: var(--glass);
+  background: var(--surface);
   border: 1px solid var(--accent);
   border-radius: var(--radius-pill);
 }
 .toast__action:hover {
-  background: var(--glass-dense);
+  background: var(--accent-soft);
 }
 .toast__close {
   flex: none;

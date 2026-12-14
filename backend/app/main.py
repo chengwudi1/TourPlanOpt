@@ -117,6 +117,14 @@ async def lifespan(app: FastAPI):
         pass
 
     try:
+        from app.ws.hub import get_hub
+
+        for conn in get_hub().all_connections():
+            conn.schedule_close(code=1001, reason="server shutting down")
+    except Exception:
+        logger.exception("关闭活跃 WebSocket 连接时出错")
+
+    try:
         from app.amap.client import close_amap_client
 
         await close_amap_client()
@@ -165,10 +173,11 @@ def _ws_origin_allowed(websocket: WebSocket) -> bool:
     if origin in set(settings.cors_origins) | set(settings.ws_allowed_origins):
         return True
     parts = urlsplit(origin)
-    host = parts.hostname or ""
-    if host in ("localhost", "127.0.0.1"):
+    host = (parts.hostname or "").lower()
+    if host in ("localhost", "127.0.0.1", "::1"):
         return True
-    request_host = (websocket.headers.get("host") or "").split(":")[0]
+    raw_host = (websocket.headers.get("host") or "").strip()
+    request_host = (urlsplit(f"//{raw_host}").hostname or "").lower() if raw_host else ""
     return bool(host) and host == request_host
 
 
@@ -189,7 +198,10 @@ def _retired_sw_source() -> str:
         "    const clients = await self.clients.matchAll({ includeUncontrolled: true });\n"
         "    await self.registration.unregister();\n"
         "    for (const c of clients) {\n"
-        "      if ('navigate' in c && !c.url.startsWith(home)) c.navigate(home);\n"
+        "      try {\n"
+        "        const pathname = new URL(c.url).pathname;\n"
+        "        if ('navigate' in c && !pathname.startsWith(home)) c.navigate(home);\n"
+        "      } catch (_) {}\n"
         "    }\n"
         "  })());\n"
         "});\n"
@@ -214,6 +226,16 @@ def create_app() -> FastAPI:
         allow_methods=["*"],
         allow_headers=["*"],
     )
+
+    @app.middleware("http")
+    async def security_headers_middleware(request: Request, call_next):
+        response = await call_next(request)
+        response.headers.setdefault("X-Content-Type-Options", "nosniff")
+        response.headers.setdefault("Referrer-Policy", "no-referrer")
+        response.headers.setdefault("X-Frame-Options", "SAMEORIGIN")
+        if request.url.path.startswith("/uploads/"):
+            response.headers.setdefault("Content-Security-Policy", "default-src 'none'")
+        return response
 
     from app.amap.errors import AmapError
     from app.api.routes_assistant import router as assistant_router
@@ -265,22 +287,20 @@ def create_app() -> FastAPI:
     @app.websocket("/ws/trips/{trip_id}")
     async def ws_trip_endpoint(websocket: WebSocket, trip_id: str) -> None:
         from app.db.database import get_db
-        from app.db.repositories import get_snapshot
+        from app.db.repositories import trip_exists
         from app.ws.connection import ClientConnection
         from app.ws.hub import get_hub
 
-        snapshot = await get_snapshot(get_db(), trip_id)
-        if snapshot is None:
+        # 先校验 Origin 闸门再查库，杜绝跨域 trip_id 存在性 Oracle 与 DB 放大攻击。
+        if not _ws_origin_allowed(websocket):
+            await websocket.accept()
+            await websocket.close(code=4403, reason="origin not allowed")
+            return
+        if not await trip_exists(get_db(), trip_id):
             # Accept-then-close so the browser sees a clean close code (4404) instead
             # of an opaque handshake failure it cannot tell apart from a dead server.
             await websocket.accept()
             await websocket.close(code=4404, reason="trip not found")
-            return
-        if not _ws_origin_allowed(websocket):
-            # 同样是 accept-then-close：4403 让前端能把「被跨站闸门挡住」和「服务没起来」
-            # 分开展示，而不是给浏览器一个裸握手失败。
-            await websocket.accept()
-            await websocket.close(code=4403, reason="origin not allowed")
             return
 
         await websocket.accept()
@@ -342,11 +362,17 @@ def create_app() -> FastAPI:
         # 老链接保命：改动前发出去的 /trip/{id}、首页书签、收藏夹全部 301 进前缀。
         # 注册在最后是硬要求——上面那些真实路由优先命中，只有没人认领的根路径才走到这里。
         # 只接 GET/HEAD：对 POST 发 301 会让浏览器改方法重发，那是另一种坏法。
-        @app.api_route("/{path:path}", methods=["GET", "HEAD"], include_in_schema=False)
-        async def root_to_prefix(request: Request) -> Response:
-            target = f"{settings.frontend_prefix}/{request.path_params.get('path', '').lstrip('/')}"
-            query = request.url.query
-            return RedirectResponse(f"{target}?{query}" if query else target, status_code=301)
+        clean_prefix = settings.frontend_prefix.rstrip("/")
+        if clean_prefix:
+
+            @app.api_route("/{path:path}", methods=["GET", "HEAD"], include_in_schema=False)
+            async def root_to_prefix(request: Request) -> Response:
+                suffix = request.path_params.get("path", "").lstrip("/\\")
+                target = f"{clean_prefix}/{suffix}"
+                if target.startswith("//"):
+                    target = "/" + target.lstrip("/")
+                query = request.url.query
+                return RedirectResponse(f"{target}?{query}" if query else target, status_code=301)
 
     return app
 

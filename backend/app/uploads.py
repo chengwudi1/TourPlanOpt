@@ -34,6 +34,8 @@ _SIGNATURES: tuple[tuple[bytes, bytes, str], ...] = (
 )
 
 TRIP_ID_RE = re.compile(r"^[A-Za-z0-9]{1,16}$")
+# 允许 1~64 位安全文件名字符（无路径分隔符与点前缀），同时兼容随机 hex 名与测试自定义名
+COVER_FILE_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}\.(jpg|png|webp)$")
 
 
 class CoverReject(Exception):
@@ -105,9 +107,18 @@ def drop_cover_file(cover_url: str, trip_id: str) -> None:
     parts = Path(cover_url[len(prefix) :]).parts
     if len(parts) != 2 or parts[0] != trip_id or not TRIP_ID_RE.fullmatch(trip_id):
         return
-    if parts[1] in ("", ".", ".."):
+    if not COVER_FILE_RE.fullmatch(parts[1]):
         return
-    _unlink_sync(settings.uploads_dir.joinpath(*parts))
+    root = settings.uploads_dir.resolve()
+    target = (settings.uploads_dir / parts[0] / parts[1]).resolve()
+    if not target.is_relative_to(root):
+        return
+    _unlink_sync(target)
+
+
+async def drop_cover_file_async(cover_url: str, trip_id: str) -> None:
+    """异步卸载旧封面，不阻塞事件循环。"""
+    await anyio.to_thread.run_sync(drop_cover_file, cover_url, trip_id)
 
 
 # 孤儿只可能来自「文件写成了、库还没写」那一小段窗口，所以「够老」就是足够的判据。

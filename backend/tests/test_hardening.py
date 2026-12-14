@@ -177,18 +177,18 @@ def test_docs_endpoints_hidden_by_default() -> None:
 
     monkeyoff = settings.expose_docs
     try:
-        setattr(settings, "expose_docs", False)
+        settings.expose_docs = False
         app_off = create_app()
         assert app_off.docs_url is None
         assert app_off.redoc_url is None
         assert app_off.openapi_url is None
 
-        setattr(settings, "expose_docs", True)
+        settings.expose_docs = True
         app_on = create_app()
         assert app_on.docs_url == "/docs"
         assert app_on.openapi_url == "/openapi.json"
     finally:
-        setattr(settings, "expose_docs", monkeyoff)
+        settings.expose_docs = monkeyoff
 
 
 # -- R7 REST 地点端点的归属校验 -------------------------------------------------------------

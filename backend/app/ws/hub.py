@@ -10,6 +10,7 @@ break everything this module promises.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from collections import OrderedDict
 from typing import TYPE_CHECKING, Any
@@ -60,6 +61,8 @@ class TripHub:
         self._seen_op_ids: OrderedDict[str, None] = (
             seen_op_ids if seen_op_ids is not None else OrderedDict()
         )
+        # 在途 op_id 集合：用于 _place_add/_stash_add 锁外补抓照片期间防 TOCTOU 重入双写。
+        self._in_flight_ops: set[str] = set()
 
     # -- membership ------------------------------------------------------------------
 
@@ -78,7 +81,18 @@ class TripHub:
             return True
         return False
 
+    def claim_op(self, op_id: str) -> bool:
+        """原子声明 op_id 正在执行；若已执行过或正在执行返回 False。"""
+        if self.seen_op(op_id) or op_id in self._in_flight_ops:
+            return False
+        self._in_flight_ops.add(op_id)
+        return True
+
+    def release_op(self, op_id: str) -> None:
+        self._in_flight_ops.discard(op_id)
+
     def remember_op(self, op_id: str) -> None:
+        self._in_flight_ops.discard(op_id)
         self._seen_op_ids[op_id] = None
         self._seen_op_ids.move_to_end(op_id)
         while len(self._seen_op_ids) > OP_ID_LRU_SIZE:
@@ -151,6 +165,17 @@ class Hub:
         # 去重集住在这一层而不是房间那一层：房间会生死，重连客户端的记忆不会。
         # LRU 封顶的是「被记住的行程数」，每程内部另有 OP_ID_LRU_SIZE 的上限。
         self._dedupe: OrderedDict[str, OrderedDict[str, None]] = OrderedDict()
+        # Per-trip 串行锁，按 (trip_id, id(loop)) 隔离以兼容 TestClient 多事件循环。
+        self._locks: dict[tuple[str, int], asyncio.Lock] = {}
+
+    def lock_for(self, trip_id: str) -> asyncio.Lock:
+        loop_id = id(asyncio.get_running_loop())
+        key = (trip_id, loop_id)
+        lock = self._locks.get(key)
+        if lock is None:
+            lock = asyncio.Lock()
+            self._locks[key] = lock
+        return lock
 
     def _dedupe_for(self, trip_id: str) -> OrderedDict[str, None]:
         seen = self._dedupe.get(trip_id)
@@ -187,6 +212,19 @@ class Hub:
         hub = self._trips.get(trip_id)
         if hub is not None and hub.is_empty():
             del self._trips[trip_id]
+            for key in [k for k in self._locks if k[0] == trip_id and not self._locks[k].locked()]:
+                self._locks.pop(key, None)
+
+    def forget_trip(self, trip_id: str) -> None:
+        """行程被保留期清理后同步摘除内存去重表与空闲锁。"""
+        self._dedupe.pop(trip_id, None)
+        self.release_if_empty(trip_id)
+
+    def all_connections(self) -> list[ClientConnection]:
+        conns: list[ClientConnection] = []
+        for hub in list(self._trips.values()):
+            conns.extend(list(hub.members.values()))
+        return conns
 
     def trip_count(self) -> int:
         return len(self._trips)

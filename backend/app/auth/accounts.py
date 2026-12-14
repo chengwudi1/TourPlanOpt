@@ -20,6 +20,8 @@ import secrets
 import sqlite3
 from datetime import UTC, datetime, timedelta
 
+import anyio.to_thread
+
 from app.db.database import Database
 from app.util.ids import new_id
 from app.util.timefmt import now_iso
@@ -27,6 +29,22 @@ from app.util.timefmt import now_iso
 PBKDF2_ITERATIONS = 200_000
 SESSION_TTL_DAYS = 7
 COOKIE_NAME = "tourplan_session"
+# 登录用户不存在时也执行等量 PBKDF2，消除 100 倍计时侧信道。
+_DUMMY_PASSWORD_HASH = "00" * 16 + "$" + "00" * 32
+
+
+def _hash_session_token(token: str) -> str:
+    return hashlib.sha256(token.encode("utf-8")).hexdigest()
+
+
+async def hash_password_async(password: str) -> str:
+    return await anyio.to_thread.run_sync(hash_password, password)
+
+
+async def verify_password_async(password: str, stored: str | None) -> bool:
+    target = stored if stored else _DUMMY_PASSWORD_HASH
+    ok = await anyio.to_thread.run_sync(verify_password, password, target)
+    return bool(stored) and ok
 
 
 def hash_password(password: str) -> str:
@@ -52,11 +70,13 @@ def _expiry_iso() -> str:
 
 async def create_user(db: Database, name: str, password: str) -> dict:
     user_id = new_id()
+    # 绝不在 SQLite BEGIN IMMEDIATE 全局写锁事务内跑 20 万轮 PBKDF2
+    pw_hash = await hash_password_async(password)
 
     def _create(conn: sqlite3.Connection) -> dict:
         conn.execute(
             "INSERT INTO users (id, name, password_hash, created_at) VALUES (?, ?, ?, ?)",
-            (user_id, name, hash_password(password), now_iso()),
+            (user_id, name, pw_hash, now_iso()),
         )
         row = conn.execute("SELECT * FROM users WHERE id = ?", (user_id,)).fetchone()
         return dict(row)
@@ -70,11 +90,12 @@ async def find_user_by_name(db: Database, name: str) -> dict | None:
 
 async def create_session(db: Database, user_id: str) -> str:
     token = secrets.token_hex(32)
+    token_hash = _hash_session_token(token)
 
     def _create(conn: sqlite3.Connection) -> None:
         conn.execute(
             "INSERT INTO sessions (token, user_id, expires_at, created_at) VALUES (?, ?, ?, ?)",
-            (token, user_id, _expiry_iso(), now_iso()),
+            (token_hash, user_id, _expiry_iso(), now_iso()),
         )
         # opportunistic cleanup: dropping this user's expired sessions keeps the table
         # from growing forever without a background job.
@@ -85,16 +106,19 @@ async def create_session(db: Database, user_id: str) -> str:
 
 
 async def user_for_token(db: Database, token: str) -> dict | None:
+    token_hash = _hash_session_token(token)
+    # 同时匹配新摘要与历史明文 token，平滑兼容老会话
     row = await db.fetch_one(
         """SELECT u.id, u.name FROM sessions s JOIN users u ON u.id = s.user_id
-           WHERE s.token = ? AND s.expires_at > ?""",
-        (token, now_iso()),
+           WHERE s.token IN (?, ?) AND s.expires_at > ?""",
+        (token_hash, token, now_iso()),
     )
     return dict(row) if row else None
 
 
 async def drop_session(db: Database, token: str) -> None:
-    await db.execute("DELETE FROM sessions WHERE token = ?", (token,))
+    token_hash = _hash_session_token(token)
+    await db.execute("DELETE FROM sessions WHERE token IN (?, ?)", (token_hash, token))
 
 
 async def record_visit(db: Database, trip_id: str, user_id: str) -> None:
@@ -132,7 +156,7 @@ async def my_trips(db: Database, user_id: str) -> list[dict]:
         ).fetchall()
         return [dict(r) for r in rows]
 
-    return await db.run(_load)
+    return await db.read(_load)
 
 
 async def unfollow(db: Database, trip_id: str, user_id: str) -> bool:
@@ -159,6 +183,7 @@ _THEME_VALUES = frozenset({"auto", "light", "dark"})
 _FONT_VALUES = frozenset({"md", "lg", "xl"})
 _MOTION_VALUES = frozenset({"auto", "reduce"})
 _BASEMAP_VALUES = frozenset({"auto", "light"})
+_BACKDROP_VALUES = frozenset({"ambient", "vivid", "solid"})
 
 
 def sanitize_prefs(raw: object) -> dict:
@@ -175,6 +200,7 @@ def sanitize_prefs(raw: object) -> dict:
         ("font_size", _FONT_VALUES),
         ("motion", _MOTION_VALUES),
         ("basemap", _BASEMAP_VALUES),
+        ("backdrop", _BACKDROP_VALUES),
     ):
         value = raw.get(key)
         if isinstance(value, str) and value in allowed:

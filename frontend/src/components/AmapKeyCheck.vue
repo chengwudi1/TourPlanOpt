@@ -8,7 +8,7 @@
  * 两半都要报：后端只能验服务侧 Key（那个 Key 从不出现在前端），浏览器只能验页面侧 Key
  * （域名白名单在浏览器侧才生效）。界面上按「本机服务 / 网页里」称呼这两半。
  */
-import { onMounted } from 'vue'
+import { onBeforeUnmount, onMounted } from 'vue'
 
 import { useAmapHealth } from '@/composables/useAmapHealth'
 
@@ -27,9 +27,21 @@ const {
   dismiss,
 } = useAmapHealth()
 
+let idleTimer: ReturnType<typeof setTimeout> | null = null
+
 onMounted(() => {
-  // 一个会话只探一次：去重在那个 composable 里，这里每次挂载都会调用。
-  void probe()
+  // 延迟至首屏渲染稳定后再后台探活，不与主行程数据抢首屏网络与 CPU
+  idleTimer = setTimeout(() => {
+    idleTimer = null
+    void probe()
+  }, 1500)
+})
+
+onBeforeUnmount(() => {
+  if (idleTimer) {
+    clearTimeout(idleTimer)
+    idleTimer = null
+  }
 })
 
 async function recheck() {
@@ -182,19 +194,25 @@ async function recheck() {
 
 <style scoped>
 .keycheck {
+  position: fixed;
+  top: calc(var(--header-total-h) + 8px);
+  right: 16px;
+  z-index: var(--z-notice);
+  width: min(440px, calc(100vw - 32px));
+  max-height: 70dvh;
+  overflow-y: auto;
   display: flex;
   flex-direction: column;
   gap: 8px;
-  padding: 12px 16px;
-  background: var(--surface-2);
-  border-bottom: 1px solid var(--border);
+  padding: 14px 16px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow-pop);
 }
 
-/* 健康时的展开只是「看一眼数」，不该抢走问题现场的视觉权重。 */
 .keycheck--quiet {
-  padding: 6px 16px;
-  background: var(--surface);
-  border-bottom: 1px solid var(--border-faint);
+  padding: 10px 14px;
 }
 
 .keycheck__actions {

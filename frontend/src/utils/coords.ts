@@ -13,8 +13,22 @@ const PI = Math.PI
 const A = 6378245.0 // 克拉索夫斯基椭球长半轴
 const EE = 0.00669342162296594323
 
+const OUTSIDE_CHINA_BOXES: readonly [number, number, number, number][] = [
+  [119.9, 122.3, 21.8, 25.4],
+  [124.2, 136.0, 33.0, 39.5],
+  [128.0, 136.0, 24.0, 33.0],
+  [88.0, 118.0, 44.5, 54.0],
+  [73.0, 82.0, 17.0, 31.5],
+  [92.0, 102.0, 17.0, 21.2],
+]
+
 export function isInChina(lng: number, lat: number): boolean {
-  return lng >= 73.0 && lng <= 136.0 && lat >= 17.0 && lat <= 54.0
+  if (!Number.isFinite(lng) || !Number.isFinite(lat)) return false
+  if (!(lng >= 73.0 && lng <= 136.0 && lat >= 17.0 && lat <= 54.0)) return false
+  for (const [minLng, maxLng, minLat, maxLat] of OUTSIDE_CHINA_BOXES) {
+    if (lng >= minLng && lng <= maxLng && lat >= minLat && lat <= maxLat) return false
+  }
+  return true
 }
 
 function transformLat(x: number, y: number): number {
@@ -61,11 +75,13 @@ export function haversineM(
   const s =
     Math.sin(dLat / 2) ** 2 +
     Math.cos(a.lat * rad) * Math.cos(b.lat * rad) * Math.sin(dLng / 2) ** 2
-  return 2 * EARTH_R_M * Math.asin(Math.sqrt(s))
+  return 2 * EARTH_R_M * Math.asin(Math.sqrt(Math.min(1, Math.max(0, s))))
 }
 
 /** 展示用距离文本：<1km 显示米，其余 1 位小数公里。 */
 export function formatDistance(m: number): string {
-  if (m < 1000) return `${Math.round(m / 10) * 10} 米`
-  return `${m / 1000 >= 10 ? Math.round(m / 1000) : (m / 1000).toFixed(1)} 公里`
+  const rounded = Math.round(m / 10) * 10
+  if (rounded < 1000) return `${rounded} 米`
+  const km = m / 1000
+  return `${km >= 10 ? Math.round(km) : km.toFixed(1)} 公里`
 }

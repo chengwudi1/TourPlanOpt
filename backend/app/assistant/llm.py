@@ -49,22 +49,23 @@ def endpoint_label() -> str:
 def extract_json(raw: str) -> dict[str, Any] | None:
     """从模型输出里挖出第一个 JSON 对象。
 
-    兼容三种常见脏皮：```json 代码块、前后寒暄、以及被 max_tokens 截断的尾巴（截断的
-    直接判失败，交给兜底 —— 半个意图清单比没有清单更危险）。
+    兼容三种常见脏皮：```json 代码块、前后寒暄（即使尾部含 `{}`）、被截断的尾巴。
     """
     text = _code_fence.sub("", raw or "").strip()
     if not text:
         return None
     try:
         parsed = json.loads(text)
+        return parsed if isinstance(parsed, dict) else None
     except ValueError:
-        start, end = text.find("{"), text.rfind("}")
-        if start < 0 or end <= start:
-            return None
-        try:
-            parsed = json.loads(text[start : end + 1])
-        except ValueError:
-            return None
+        pass
+    start = text.find("{")
+    if start < 0:
+        return None
+    try:
+        parsed, _ = json.JSONDecoder().raw_decode(text, start)
+    except ValueError:
+        return None
     return parsed if isinstance(parsed, dict) else None
 
 
@@ -74,7 +75,7 @@ class LlmClient:
 
     def _http(self) -> httpx.AsyncClient:
         if self._client is None:
-            self._client = httpx.AsyncClient(timeout=settings.llm_timeout_s)
+            self._client = httpx.AsyncClient(timeout=settings.llm_timeout_s, trust_env=False)
         return self._client
 
     async def chat_json(self, system: str, user: str) -> dict[str, Any] | None:

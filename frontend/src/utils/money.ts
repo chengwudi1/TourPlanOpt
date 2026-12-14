@@ -156,10 +156,15 @@ export function categoryLabel(category: string): string {
   return EXPENSE_CATEGORY_LABELS[category] ?? EXPENSE_CATEGORY_LABELS.other
 }
 
-/** 按分类合计，顺序固定，金额为 0 的分类不出现。 */
+const KNOWN_CATEGORIES = new Set<string>(EXPENSE_CATEGORY_ORDER)
+
+/** 按分类合计，顺序固定，未知分类归入 other 保证分项之和恒等于总支出。 */
 export function categoryTotals(expenses: Expense[]): { category: string; cents: number }[] {
   const map = new Map<string, number>()
-  for (const e of expenses) map.set(e.category, (map.get(e.category) ?? 0) + e.amount_cents)
+  for (const e of expenses) {
+    const key = KNOWN_CATEGORIES.has(e.category) ? e.category : 'other'
+    map.set(key, (map.get(key) ?? 0) + e.amount_cents)
+  }
   return EXPENSE_CATEGORY_ORDER.filter((c) => (map.get(c) ?? 0) > 0).map((c) => ({
     category: c,
     cents: map.get(c) ?? 0,
@@ -193,13 +198,18 @@ export function formatSigned(cents: number): string {
  */
 export function parseMoneyToCents(text: string): number | null {
   const cleaned = (text ?? '')
-    .replace(/[,\s￥¥,]/g, '')
+    .replace(/[,，\s￥¥]/g, '')
     .replace(/元$/, '')
   if (!cleaned) return null
-  if (!/^\d+(\.\d{1,2})?$/.test(cleaned)) return null
-  const cents = Math.round(Number(cleaned) * 100)
-  if (!Number.isFinite(cents) || cents <= 0) return null
-  return Math.min(cents, 1_000_000_000)
+  const match = /^(\d+)(?:\.(\d{1,2}))?$/.exec(cleaned)
+  if (!match) return null
+  const whole = Number(match[1])
+  const frac = match[2] ? Number(match[2].padEnd(2, '0')) : 0
+  if (!Number.isSafeInteger(whole)) return null
+  const cents = whole * 100 + frac
+  // 超出 1000 万元返回 null 明确报错，绝不静默截成 ¥10,000,000
+  if (!Number.isSafeInteger(cents) || cents <= 0 || cents > 1_000_000_000) return null
+  return cents
 }
 
 /** 已花/预算：预算为 0 表示「还没设」，不能算成 0% 或 Infinity。 */

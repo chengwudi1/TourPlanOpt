@@ -104,7 +104,8 @@ class Database:
             row["name"] for row in conn.execute("PRAGMA table_info(city_poi_cache)").fetchall()
         }
         if cache_cols and "sort" not in cache_cols:
-            conn.executescript(
+            conn.execute("DROP TABLE IF EXISTS city_poi_cache_new")
+            conn.execute(
                 """
                 CREATE TABLE city_poi_cache_new (
                     city       TEXT NOT NULL,
@@ -113,13 +114,17 @@ class Database:
                     payload    TEXT NOT NULL,
                     fetched_at TEXT NOT NULL,
                     PRIMARY KEY (city, category, sort)
-                );
-                INSERT INTO city_poi_cache_new
-                    SELECT city, category, 'composite', payload, fetched_at FROM city_poi_cache;
-                DROP TABLE city_poi_cache;
-                ALTER TABLE city_poi_cache_new RENAME TO city_poi_cache;
+                )
                 """
             )
+            conn.execute(
+                """
+                INSERT INTO city_poi_cache_new
+                    SELECT city, category, 'composite', payload, fetched_at FROM city_poi_cache
+                """
+            )
+            conn.execute("DROP TABLE city_poi_cache")
+            conn.execute("ALTER TABLE city_poi_cache_new RENAME TO city_poi_cache")
         # M22 首页看板：trips 补状态与预算两列。SQLite 的 ALTER 只能加裸默认值的列，加不了
         # CHECK，所以老库这一列没有约束兜底——值一律在写入侧校验（TRIP_PATCH_FIELDS 认不下
         # 的 status 直接拒绝整个 patch），新库的 CHECK 只当一道额外的保险。
@@ -149,12 +154,32 @@ class Database:
     # -- primitives --------------------------------------------------------------
 
     async def run(self, fn: Callable[[sqlite3.Connection], T], *args: Any) -> T:
-        """Run `fn(conn)` inside one transaction on a worker thread.
+        """Run `fn(conn)` inside one write transaction (BEGIN IMMEDIATE) on a worker thread.
 
         This is the workhorse: a repository method that needs several statements to be
         atomic (insert a place *and* renumber its tail) passes a single closure.
         """
         return await anyio.to_thread.run_sync(self._run_sync, fn, args)
+
+    async def read(self, fn: Callable[[sqlite3.Connection], T], *args: Any) -> T:
+        """Run a read-only query closure under WAL without grabbing the global write lock."""
+        return await anyio.to_thread.run_sync(self._read_sync, fn, args)
+
+    def _read_sync(self, fn: Callable[[sqlite3.Connection], T], args: tuple[Any, ...]) -> T:
+        conn = self._connect()
+        conn.isolation_level = None
+        try:
+            conn.execute("PRAGMA query_only = ON")
+            conn.execute("BEGIN DEFERRED")
+            try:
+                return fn(conn, *args)
+            finally:
+                try:
+                    conn.execute("ROLLBACK")
+                except sqlite3.Error:
+                    pass
+        finally:
+            conn.close()
 
     def _run_sync(self, fn: Callable[[sqlite3.Connection], T], args: tuple[Any, ...]) -> T:
         # BEGIN IMMEDIATE 一开事务就拿写锁：deferred 下「先 SELECT 再 UPDATE」会在别的
@@ -187,11 +212,11 @@ class Database:
         raise last_exc  # pragma: no cover - 循环内要么 return 要么 raise
 
     async def fetch_all(self, sql: str, params: Params = ()) -> list[dict[str, Any]]:
-        rows = await self.run(lambda conn: conn.execute(sql, params).fetchall())
+        rows = await self.read(lambda conn: conn.execute(sql, params).fetchall())
         return [dict(row) for row in rows]
 
     async def fetch_one(self, sql: str, params: Params = ()) -> dict[str, Any] | None:
-        row = await self.run(lambda conn: conn.execute(sql, params).fetchone())
+        row = await self.read(lambda conn: conn.execute(sql, params).fetchone())
         return dict(row) if row is not None else None
 
     async def execute(self, sql: str, params: Params = ()) -> int:

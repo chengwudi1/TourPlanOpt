@@ -2,20 +2,22 @@
  * 行程分享图：把一天（或整个行程的摘要）画成 1080×1440（3:4，小红书/朋友圈比例）
  * 的 PNG。纯 canvas + 系统字体，零依赖。交付方式优先 Web Share（手机上直接进
  * 微信/小红书），否则触发下载。
+ *
+ * 视觉语言与全站统一：暖白画廊底（#F7F6F3）+ 纯白精装卡片 + 珊瑚玫瑰红（#E02849）。
  */
 
 import type { Place, Trip } from '@/types/domain'
 
-// 分享图是「发布物」，不跟查看者的深浅色走，所以这里钉死亮色值。
-// 数字来自 main.css 的亮色 :root（--accent / --accent-strong / --text / --text-2 / --bg），
-// 改色板时这一份要跟着改——它不参与主题，别改成 getComputedStyle。
 const W = 1080
 const H = 1440
-const SEA = '#2f6a99'
-const SEA_DEEP = '#24517a'
-const INK = '#1b1d1f'
-const GRAY = '#4a4d50'
-const BG = '#f7f7f6'
+const ACCENT = '#e02849'
+const ACCENT_DEEP = '#c41a3b'
+const ACCENT_SOFT = '#fff0f3'
+const INK = '#222222'
+const GRAY = '#595959'
+const MUTED = '#717171'
+const BG = '#f7f6f3'
+const BORDER = 'rgba(0, 0, 0, 0.08)'
 
 const FONT = `-apple-system, 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif`
 
@@ -63,101 +65,137 @@ export function drawTripCard(trip: Trip, places: Place[]): HTMLCanvasElement {
   canvas.height = H
   const ctx = canvas.getContext('2d')!
 
-  // 底色
+  // 1. 暖米白画廊画布
   ctx.fillStyle = BG
   ctx.fillRect(0, 0, W, H)
 
-  // 头部色带：行程名 + 城市/站数
-  const headerH = 300
-  ctx.fillStyle = SEA
+  // 2. 顶部珊瑚玫瑰红精致头卡
+  const headerH = 308
+  ctx.fillStyle = ACCENT
   ctx.fillRect(0, 0, W, headerH)
-  ctx.fillStyle = SEA_DEEP
-  ctx.fillRect(0, headerH - 14, W, 14)
+  ctx.fillStyle = ACCENT_DEEP
+  ctx.fillRect(0, headerH - 10, W, 10)
 
-  ctx.fillStyle = '#ffffff'
-  ctx.font = `700 30px ${FONT}`
-  ctx.fillText('我们的行程', 72, 78)
+  ctx.fillStyle = 'rgba(255, 255, 255, 0.88)'
+  ctx.font = `600 26px ${FONT}`
+  ctx.fillText('TOURPLANOPT · 旅程画册', 64, 72)
 
-  // 测量与绘制必须同一把字号：以前先 wrap（还是 30px 的字体）后画（68px），量出来的行
-  // 比实宽长一倍，长标题整行冲出画布。放不进一行就降一档字号分两行，行距与 meta 行
-  // 都按字面高度留出间隙（68px 两行会直接啃到 meta 上）。
+  // 测量与绘制必须同一把字号：先测单行，放不下再降一档分两行
   const title = trip.title || '未命名行程'
-  ctx.font = `800 68px ${FONT}`
+  ctx.fillStyle = '#ffffff'
+  ctx.font = `800 66px ${FONT}`
   let titleLines: string[]
-  if (ctx.measureText(title).width <= W - 144) {
+  if (ctx.measureText(title).width <= W - 128) {
     titleLines = [title]
   } else {
-    ctx.font = `800 54px ${FONT}`
-    titleLines = wrapText(ctx, title, W - 144, 2)
+    ctx.font = `800 52px ${FONT}`
+    titleLines = wrapText(ctx, title, W - 128, 2)
   }
   titleLines.forEach((line, i) => {
-    ctx.fillText(line, 72, titleLines.length > 1 ? 150 + i * 60 : 160)
+    ctx.fillText(line, 64, titleLines.length > 1 ? 148 + i * 62 : 162)
   })
 
-  ctx.font = `500 30px ${FONT}`
-  ctx.fillStyle = 'rgba(255,255,255,0.85)'
+  ctx.font = `500 28px ${FONT}`
+  ctx.fillStyle = 'rgba(255, 255, 255, 0.92)'
   const meta = [trip.city, `${places.length} 个地点`].filter(Boolean).join(' · ')
-  ctx.fillText(meta, 72, headerH - 46)
+  ctx.fillText(meta, 64, headerH - 42)
 
-  // 地点列表（最多 10 条；超出的折叠成摘要行）。签名条从 H-130 起，第 11 行的字身
-  // 已经会画进那条白条里——超出时只放 9 行，把第 10 行的位置让给摘要。
-  const MAX_ROWS = 10
+  // 3. 主体纯白画廊卡片区
+  const cardX = 48
+  const cardY = headerH + 40
+  const cardW = W - 96
+  const cardH = H - cardY - 160
+  ctx.fillStyle = '#ffffff'
+  roundRect(ctx, cardX, cardY, cardW, cardH, 28)
+  ctx.fill()
+  ctx.strokeStyle = BORDER
+  ctx.lineWidth = 2
+  ctx.stroke()
+
+  // 4. 地点列表（最多 9 条；超出的折叠成摘要行）
+  const MAX_ROWS = 9
   const shown = places.slice(0, places.length > MAX_ROWS ? MAX_ROWS - 1 : MAX_ROWS)
-  let y = headerH + 84
-  shown.forEach((place, index) => {
-    // 序号圈
-    ctx.fillStyle = SEA
+  let y = cardY + 74
+
+  if (shown.length > 1) {
+    // 站间微细纵向时间轴线
+    ctx.strokeStyle = BORDER
+    ctx.lineWidth = 3
     ctx.beginPath()
-    ctx.arc(96, y, 30, 0, Math.PI * 2)
+    ctx.moveTo(cardX + 64, y)
+    ctx.lineTo(cardX + 64, y + (shown.length - 1) * 98)
+    ctx.stroke()
+  }
+
+  shown.forEach((place, index) => {
+    // 序号圆章
+    ctx.fillStyle = ACCENT
+    ctx.beginPath()
+    ctx.arc(cardX + 64, y, 26, 0, Math.PI * 2)
     ctx.fill()
     ctx.fillStyle = '#ffffff'
-    ctx.font = `700 30px ${FONT}`
+    ctx.font = `700 26px ${FONT}`
     ctx.textAlign = 'center'
-    ctx.fillText(String(index + 1), 96, y + 11)
+    ctx.fillText(String(index + 1), cardX + 64, y + 9)
     ctx.textAlign = 'left'
 
     // 名称 + 地址
     ctx.fillStyle = INK
-    ctx.font = `600 38px ${FONT}`
-    ctx.fillText(place.name, 156, y + 2)
+    ctx.font = `600 34px ${FONT}`
+    const nameStr = wrapText(ctx, place.name, cardW - 290, 1)[0]
+    ctx.fillText(nameStr, cardX + 118, y + 2)
     if (place.address) {
-      ctx.fillStyle = GRAY
-      ctx.font = `400 25px ${FONT}`
-      const addr = wrapText(ctx, place.address, W - 400, 1)[0]
-      ctx.fillText(addr, 156, y + 44)
+      ctx.fillStyle = MUTED
+      ctx.font = `400 23px ${FONT}`
+      const addr = wrapText(ctx, place.address, cardW - 290, 1)[0]
+      ctx.fillText(addr, cardX + 118, y + 39)
     }
 
-    // 已排程的时间靠右
+    // 已排程的时间胶囊靠右
     if (place.start_min !== null && place.start_min !== undefined) {
       const hh = String(Math.floor((place.start_min % 1440) / 60)).padStart(2, '0')
       const mm = String(place.start_min % 60).padStart(2, '0')
-      ctx.fillStyle = SEA_DEEP
-      ctx.font = `600 30px ${FONT}`
-      ctx.textAlign = 'right'
-      ctx.fillText(`${hh}:${mm}`, W - 84, y + 8)
+      const timeLabel = `${hh}:${mm}`
+      ctx.fillStyle = ACCENT_SOFT
+      roundRect(ctx, cardX + cardW - 146, y - 22, 108, 44, 22)
+      ctx.fill()
+      ctx.fillStyle = ACCENT_DEEP
+      ctx.font = `700 26px ${FONT}`
+      ctx.textAlign = 'center'
+      ctx.fillText(timeLabel, cardX + cardW - 92, y + 9)
       ctx.textAlign = 'left'
     }
 
-    y += 96
+    y += 98
   })
 
   if (places.length > shown.length) {
     ctx.fillStyle = GRAY
-    ctx.font = `400 28px ${FONT}`
-    ctx.fillText(`…还有 ${places.length - shown.length} 个地点`, 156, y - 30)
-    y += 40
+    ctx.font = `500 26px ${FONT}`
+    ctx.fillText(`… 另有 ${places.length - shown.length} 个精选地点`, cardX + 118, y - 16)
   }
 
-  // 底部签名条
+  // 5. 底部签名条
   ctx.fillStyle = '#ffffff'
-  roundRect(ctx, 72, H - 130, W - 144, 74, 20)
+  roundRect(ctx, cardX, H - 126, cardW, 74, 20)
   ctx.fill()
+  ctx.strokeStyle = BORDER
+  ctx.lineWidth = 2
+  ctx.stroke()
+
+  ctx.fillStyle = ACCENT
+  ctx.beginPath()
+  ctx.arc(cardX + 38, H - 89, 12, 0, Math.PI * 2)
+  ctx.fill()
+
   ctx.fillStyle = INK
-  ctx.font = `600 30px ${FONT}`
-  ctx.fillText('TourPlanOpt', 104, H - 82)
+  ctx.font = `700 28px ${FONT}`
+  ctx.fillText('TourPlanOpt', cardX + 66, H - 79)
   ctx.fillStyle = GRAY
-  ctx.font = `400 26px ${FONT}`
-  ctx.fillText('一起把行程排好', 300, H - 80)
+  ctx.font = `400 24px ${FONT}`
+  ctx.textAlign = 'right'
+  ctx.fillText('一起把行程排好', cardX + cardW - 32, H - 80)
+  ctx.textAlign = 'left'
 
   return canvas
 }

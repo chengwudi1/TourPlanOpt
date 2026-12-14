@@ -66,9 +66,9 @@ class DistanceCache:
 
         # SQLite 3.15+ supports row-value IN, which keeps this one indexed query
         # against the composite primary key.
-        by_origin: dict[tuple[int, int], list[tuple[int, int]]] = {}
+        by_origin: dict[tuple[int, int], set[tuple[int, int]]] = {}
         for o, d in pairs:
-            by_origin.setdefault(round_key(o), []).append(round_key(d))
+            by_origin.setdefault(round_key(o), set()).add(round_key(d))
 
         found: dict[tuple[int, int, int, int, int], CacheEntry] = {}
         cutoff = _fetched_at_cutoff()
@@ -91,7 +91,7 @@ class DistanceCache:
                 rows.extend(conn.execute(query, params).fetchall())
             return rows
 
-        rows = await self._db.run(_load)
+        rows = await self._db.read(_load)
         for r in rows:
             key = (r["o_lng_r"], r["o_lat_r"], r["d_lng_r"], r["d_lat_r"], r["mode"])
             found[key] = CacheEntry(

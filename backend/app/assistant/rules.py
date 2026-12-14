@@ -82,6 +82,9 @@ def _cn_number(token: str) -> float | None:
     for ch in s:
         if ch in _CN_DIGIT:
             cur = _CN_DIGIT[ch]
+            if ch == "零":
+                # 「两百零五」遇到零后后面的五是个位，不再按省略规则升到十位（250 -> 205）
+                last_unit = 0
             continue
         if ch == "万":
             total = (total + (cur if cur is not None else 1)) * 10_000
@@ -125,7 +128,7 @@ _CATEGORY_RULES: tuple[tuple[str, re.Pattern[str]], ...] = (
 
 _EXPENSE = re.compile(
     r"(?:¥|￥)\s*(" + _AMOUNT_ALT + r")"
-    r"|" + _AMOUNT_ALT + r"\s*(?:元|块钱|块)"
+    r"|(" + _AMOUNT_ALT + r")\s*(?:元|块钱|块)"
     r"|(?:花了|花|付了|付|消费|交了|出了|吃了|喝了)\s*(" + _AMOUNT_ALT + r")" + _AMOUNT_TAIL
 )
 # 裸「带」不做触发词：「带女儿去玩」会往清单里塞一条「女儿去玩」。要有量词或
@@ -166,7 +169,8 @@ _ADD_DAY = re.compile(
 )
 _BUDGET = re.compile(
     r"预算[^\d一二两三四五六七八九十百千万]{0,4}"
-    r"(" + _AMOUNT_ALT + r")\s*(万|元|块|k|千)?"
+    r"(" + _AMOUNT_ALT + r")\s*(万|元|块|k|千)?",
+    re.IGNORECASE,
 )
 # 「打车花了 88.5」里的「打车」是花销的描述，不是指令 —— 没有改的口吻就没有资格认成出行方式。
 _MODE = re.compile(
@@ -331,9 +335,10 @@ def _parse_clause(clause: str, existing: list[str]) -> Intent | None:  # noqa: C
     if (m := _BUDGET.search(clause)):
         value = _num(m.group(1))
         if value is not None:
-            if m.group(2) in {"万", "k"}:
+            unit = (m.group(2) or "").lower()
+            if unit == "万":
                 value *= 10_000
-            if m.group(2) == "千":
+            elif unit in {"千", "k"}:
                 value *= 1_000
             return Intent(kind="trip_update", budget_yuan=value)
 
@@ -347,7 +352,7 @@ def _parse_clause(clause: str, existing: list[str]) -> Intent | None:  # noqa: C
         return Intent(kind="trip_update", status=status)  # type: ignore[arg-type]
 
     if (m := _MODE.search(clause)):
-        walking = m.group(1) in {"步行", "走路", "citywalk", "城市漫步"}
+        walking = m.group(1).lower() in {"步行", "走路", "citywalk", "城市漫步"}
         return Intent(kind="trip_update", travel_mode="walking" if walking else "driving")
 
     if (m := _DAY_START.search(clause)):

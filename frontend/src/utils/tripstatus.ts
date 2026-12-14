@@ -29,7 +29,7 @@ const DAY_MS = 86_400_000
 /** 'YYYY-MM-DD' -> 本地零点；读不懂就当没填（null），不抛错。 */
 export function parseDateOnly(value: string | null | undefined): Date | null {
   if (!value || typeof value !== 'string') return null
-  const match = /^(\d{4})-(\d{2})-(\d{2})/.exec(value.trim())
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value.trim())
   if (!match) return null
   const [, y, m, d] = match
   const date = new Date(Number(y), Number(m) - 1, Number(d))
@@ -103,21 +103,22 @@ export function needsWrapUp(status: TripStatus, phase: TripPhase): boolean {
   return status === 'planning' && phase === 'ended'
 }
 
-function shortDate(value: string | null | undefined): string {
-  const date = parseDateOnly(value)
-  return date ? `${date.getMonth() + 1}月${date.getDate()}日` : ''
+function shortDate(date: Date, withYear = false): string {
+  const md = `${date.getMonth() + 1}月${date.getDate()}日`
+  return withYear ? `${date.getFullYear()}年${md}` : md
 }
 
-/** '10月1日 - 10月3日'；只有一天或只有一天有日期时收成一段。 */
+/** '10月1日 - 10月3日'；跨年时补年份，避免 2026-10-01 至 2027-10-01 误折叠成单日。 */
 export function formatDateRange(
   startDate: string | null | undefined,
   endDate: string | null | undefined,
 ): string {
-  const first = shortDate(startDate)
-  if (!first) return ''
-  const last = shortDate(endDate)
-  if (!last || last === first) return first
-  return `${first} - ${last}`
+  const d1 = parseDateOnly(startDate)
+  if (!d1) return ''
+  const d2 = parseDateOnly(endDate)
+  if (!d2 || d1.getTime() === d2.getTime()) return shortDate(d1)
+  const crossYear = d1.getFullYear() !== d2.getFullYear()
+  return `${shortDate(d1, crossYear)} - ${shortDate(d2, crossYear)}`
 }
 
 export const HOME_TABS: { key: TripStatus; label: string }[] = [

@@ -43,17 +43,23 @@ Ops = protocol.Ops
 
 async def apply_op(conn: ClientConnection, hub: TripHub, frame: dict) -> None:
     op_id = str(frame.get("op_id") or "").strip()
-    if not op_id:
-        conn.send_json(protocol.error_frame("op 缺少 op_id"))
+    if not op_id or len(op_id) > 64:
+        conn.send_json(protocol.error_frame("op 缺少合法的 op_id（1-64 字）"))
         return
 
-    # Duplicate delivery (reconnect replay, transport retry): the first broadcast
-    # already did the work, so a repeat must be a no-op -- NOT a second application.
-    if hub.seen_op(op_id):
+    # 原子占位：既挡重连重复回放，也挡 _place_add/_stash_add 外部拉图期间的并发 TOCTOU 双写。
+    if not hub.claim_op(op_id):
         return
 
     op = str(frame.get("op") or "")
-    data = frame.get("data") or {}
+    raw_data = frame.get("data")
+    if raw_data is None:
+        raw_data = {}
+    if not isinstance(raw_data, dict):
+        hub.release_op(op_id)
+        await _reject(conn, op_id, "bad_payload")
+        return
+    data = raw_data
     client_id = conn.client_id or ""
 
     handlers = {
@@ -82,17 +88,27 @@ async def apply_op(conn: ClientConnection, hub: TripHub, frame: dict) -> None:
     }
     handler = handlers.get(op)
     if handler is None:
+        hub.release_op(op_id)
         conn.send_json(protocol.error_frame(f"未知 op：{op}"))
         return
 
     db = get_db()
     try:
-        await handler(conn, hub, db, client_id, op_id, data)
+        # _place_add/_stash_add 内部在锁外做照片补抓后再抢 per-trip 锁，其余 op 直接持锁串行
+        if op in (Ops.PLACE_ADD, Ops.STASH_ADD):
+            await handler(conn, hub, db, client_id, op_id, data)
+        else:
+            async with conn.hub.lock_for(conn.trip_id):
+                await handler(conn, hub, db, client_id, op_id, data)
+    except repositories.LimitExceededError as exc:
+        await _reject(conn, op_id, "limit_exceeded", {"message": str(exc)})
     except Exception:  # noqa: BLE001 - 一个 op 的意外不能带走整条连接
         # 抛出去的后果是 socket 被异常关掉：客户端既没有回执也没有错误，只看到「重连中」，
         # 而它那条乐观改过的行还留在原地。失败时没有 remember_op，客户端可以照原样重试。
         logger.exception("op %s (op_id=%s) 在服务端异常", op, op_id)
         await _reject(conn, op_id, "op_failed")
+    finally:
+        hub.release_op(op_id)
 
 
 async def _broadcast(
@@ -154,6 +170,10 @@ async def _place_add(
     if day is None or day.trip_id != trip_id:
         await _reject(conn, op_id, "day_not_found", {"day_id": day_id})
         return
+    raw_dur = data.get("duration_min", 60)
+    if isinstance(raw_dur, bool):
+        await _reject(conn, op_id, "bad_payload")
+        return
     try:
         payload = PlaceCreate(
             name=str(data.get("name") or "").strip(),
@@ -161,7 +181,7 @@ async def _place_add(
             lat=float(data.get("lat")),
             address=str(data.get("address") or ""),
             amap_poi_id=str(data.get("amap_poi_id") or ""),
-            duration_min=int(data.get("duration_min", 60)),
+            duration_min=int(raw_dur),
             note=str(data.get("note") or ""),
             added_by=str(data.get("added_by") or client_id),
             after_place_id=data.get("after_place_id"),
@@ -175,23 +195,27 @@ async def _place_add(
         await _reject(conn, op_id, "bad_payload")
         return
 
-    # 照片补抓：搜索联想（inputtips）不带照片，落库前用 POI id 换一张实拍图。
-    # best-effort——失败/超时/没配 Key 都不影响加地点本身，photo_url 留空即可。
+    # 照片补抓在 per-trip 锁外执行（最长 3 秒），不阻塞同房协作者；op_id 已占位防重入。
     if not payload.photo_url and payload.amap_poi_id:
         payload = payload.model_copy(
             update={"photo_url": await fetch_photo_best_effort(payload.amap_poi_id)}
         )
 
-    place = await repositories.add_place(db, day_id, payload)
-    if place is None:
-        await _reject(conn, op_id, "day_not_found", {"day_id": day_id})
-        return
-    place_ids = await repositories.place_ids_for_day(db, day_id)
-    await _broadcast(
-        hub, db, trip_id, "place_added", op_id, client_id,
-        {"place": place.model_dump(), "day_id": day_id, "place_ids": place_ids},
-    )
-    await _retimeline(hub, db, trip_id, [day_id])
+    async with conn.hub.lock_for(trip_id):
+        day_check = await repositories.get_day(db, day_id)
+        if day_check is None or day_check.trip_id != trip_id:
+            await _reject(conn, op_id, "day_not_found", {"day_id": day_id})
+            return
+        added = await repositories.add_place_with_order(db, day_id, payload)
+        if added is None:
+            await _reject(conn, op_id, "day_not_found", {"day_id": day_id})
+            return
+        place, place_ids = added
+        await _broadcast(
+            hub, db, trip_id, "place_added", op_id, client_id,
+            {"place": place.model_dump(), "day_id": day_id, "place_ids": place_ids},
+        )
+        await _retimeline(hub, db, trip_id, [day_id])
 
 
 async def _place_update(
@@ -445,15 +469,16 @@ async def _stash_add(
         payload = payload.model_copy(
             update={"photo_url": await fetch_photo_best_effort(payload.amap_poi_id)}
         )
-    item = await repositories.stash_add(
-        db, trip_id,
-        name=payload.name, lng=payload.lng, lat=payload.lat,
-        address=payload.address, amap_poi_id=payload.amap_poi_id,
-        added_by=payload.added_by, photo_url=payload.photo_url,
-    )
-    await _broadcast(
-        hub, db, trip_id, "stash_added", op_id, client_id, {"item": item.model_dump()}
-    )
+    async with conn.hub.lock_for(trip_id):
+        item = await repositories.stash_add(
+            db, trip_id,
+            name=payload.name, lng=payload.lng, lat=payload.lat,
+            address=payload.address, amap_poi_id=payload.amap_poi_id,
+            added_by=payload.added_by, photo_url=payload.photo_url,
+        )
+        await _broadcast(
+            hub, db, trip_id, "stash_added", op_id, client_id, {"item": item.model_dump()}
+        )
 
 
 async def _stash_remove(
@@ -488,9 +513,10 @@ async def _checklist_add(
         await _reject(conn, op_id, "bad_payload")
         return
 
-    # 整批一条 op：一条一条发会把 seq 打成一串，别人端上看着像有人连点了十几次添加。
-    items = await repositories.checklist_add(db, trip_id, payload.texts, payload.added_by)
-    order = await repositories.checklist_ids(db, trip_id)
+    # 整批一条 op：单事务写入并拿到权威顺序，杜绝两事务间隙竞态。
+    items, order = await repositories.checklist_add_with_order(
+        db, trip_id, payload.texts, payload.added_by
+    )
     await _broadcast(
         hub,
         db,

@@ -102,6 +102,7 @@ def test_every_documented_option_round_trips(client: TestClient):
         "font_size": "xl",
         "motion": "reduce",
         "basemap": "light",
+        "backdrop": "vivid",
         "pet_visible": False,
     }
     assert _put(client, payload).status_code == 200

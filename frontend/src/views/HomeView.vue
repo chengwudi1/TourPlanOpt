@@ -1,16 +1,19 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, defineAsyncComponent, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 
-import CreateTripDialog from '@/components/CreateTripDialog.vue'
+import AppModal from '@/components/AppModal.vue'
 import HomeHero from '@/components/HomeHero.vue'
 import NoticeBar from '@/components/NoticeBar.vue'
-import SegmentedControl from '@/components/SegmentedControl.vue'
+import PhotoBackdrop from '@/components/PhotoBackdrop.vue'
 import TripCard from '@/components/TripCard.vue'
+
+const CreateTripDialog = defineAsyncComponent(() => import('@/components/CreateTripDialog.vue'))
 import {
   ArrowRight,
   CalendarClock,
   CheckCheck,
+  CircleHelp,
   Compass,
   Link2,
   LogIn,
@@ -39,22 +42,13 @@ import type { TripStatus, TripSummary } from '@/types/domain'
 import { apiFetch } from '@/utils/api'
 import { tripUrl } from '@/utils/shareUrl'
 import { formatMoney } from '@/utils/money'
-import { formatAgo } from '@/utils/time'
 import { HOME_TABS, type Countdown, countdownOf, formatDateRange, needsWrapUp, phaseOf } from '@/utils/tripstatus'
 
 /**
- * 首页＝仪表盘：状态分档 + 出发看板 + 最近一段旅行的封面卡 + 行程网格。
+ * 首页＝暖白画廊仪表盘：极简顶部状态页签 + 行动看板 + 编辑风精装焦点卡 + 行程网格。
  *
- * 数据来源是两份的：本地「最近打开」索引（匿名用户唯一有的东西，见 [[useRecentTrips]]）
- * 与服务端 `GET /api/auth/trips`（登录后才有）。两者按 id 合并，取更近的 openedAt，
- * 内容一律走只读的 `GET /api/trips/summary` 一次批量拿——不能用 `GET /api/trips/{id}`，
- * 那个接口在登录态下会顺手记一次「打开过」，把刚排好的顺序刷掉。
- *
- * 第三份是本地「已从首页移除」黑名单：列表有两个来源，服务端那份删不动，所以「移除」
- * 只能是一台设备上的过滤规则（见 [[hideTrip]]）。
- *
- * 首页没有 WebSocket，改状态/归档只能走 `PATCH /api/trips/{id}`；服务端会顺手朝房间
- * 广播 `trip_updated`，所以开着另一扇行程页也不会看到旧状态。
+ * 数据来源两份合并：本地「最近打开」（匿名唯一来源）与服务端 `GET /api/auth/trips`
+ * （登录后才有），内容一律走只读 `GET /api/trips/summary` 批量拉取，避免污染最近访问顺序。
  */
 const router = useRouter()
 const route = useRoute()
@@ -79,8 +73,14 @@ const loading = ref(true)
 const tab = ref<TripStatus>('planning')
 
 const showCreate = ref(false)
+const showGuide = ref(false)
 
-const backend = ref<{ ok: boolean; detail: string }>({ ok: false, detail: '正在连接后端…' })
+const backdropMode = computed(() => settings.prefs.backdrop)
+const showBackdrop = computed(() => backdropMode.value !== 'solid')
+const showJoinLink = ref(false)
+const rawJoinLink = ref('')
+
+const backend = ref<{ ok: boolean; detail: string }>({ ok: true, detail: '' })
 
 async function checkBackend() {
   try {
@@ -102,12 +102,11 @@ const merged = computed<HomeTrip[]>(() => {
   return Array.from(openedAt.entries())
     .filter(([id]) => !drop.has(id))
     .map(([id, at]) => ({ id, openedAt: at, summary: summaries.value[id] ?? null }))
-    .sort((a, b) => (a.openedAt < b.openedAt ? 1 : -1))
+    .sort((a, b) => (Date.parse(b.openedAt) || 0) - (Date.parse(a.openedAt) || 0))
 })
 
 const trips = computed(() => merged.value)
 
-/** 摘要还没回来的行程按 planning 算：那是服务端的默认值，也让首屏不至于空白。 */
 function statusOf(t: HomeTrip): TripStatus {
   return t.summary?.status ?? 'planning'
 }
@@ -120,28 +119,10 @@ const counts = computed(() => {
 
 const inTab = computed(() => merged.value.filter((t) => statusOf(t) === tab.value))
 
-/** SegmentedControl 的 modelValue 是 string，这里负责收窄回 TripStatus。 */
-const tabModel = computed({
-  get: () => tab.value as string,
-  set: (value: string) => {
-    if (HOME_TABS.some((t) => t.key === value)) tab.value = value as TripStatus
-  },
-})
-const tabOptions = computed(() =>
-  HOME_TABS.map((t) => ({ value: t.key as string, label: t.label, hint: `${counts.value[t.key]} 段` })),
-)
-
 function daysOut(trip: TripSummary): number | null {
   return countdownOf(trip.start_date, trip.end_date).days
 }
 
-/**
- * 出发日从前往后排，同一天出发的按「最近还在编辑」排。
- *
- * 不能写成 `(a < b ? -1 : 1)`：两段的 start_date 相等时它对 (a,b) 和 (b,a) 都回答
- * 「b 在前」，比较器一旦自相矛盾，排序结果就取决于数组原来的摆法，同一份数据两次进
- * 首页能给出两种顺序。
- */
 function byDeparture(a: TripSummary, b: TripSummary): number {
   const dates = (a.start_date ?? '').localeCompare(b.start_date ?? '')
   if (dates) return dates
@@ -149,9 +130,7 @@ function byDeparture(a: TripSummary, b: TripSummary): number {
 }
 
 /**
- * 门面只给「规划中」这一档——已完成和已归档是归档架，那里摆大卡会把列表里的一条吸走，
- * 看着像少了一段。门面内容优先给「最近要出发的」：14 天内出发且还没走的那条最该占第一屏，
- * 其次是最近编辑过且有内容的，最后退回最新一条。全是空行程时新手至少还有个 CTA 可点。
+ * 焦点卡只属于「规划中」档：14 天内出发优先，其次最近有地点内容的，再退回最新一条。
  */
 const hero = computed<TripSummary | null>(() => {
   if (tab.value !== 'planning') return null
@@ -163,7 +142,6 @@ const hero = computed<TripSummary | null>(() => {
 })
 const grid = computed(() => inTab.value.filter((t) => t.summary?.id !== hero.value?.id))
 
-/** 看板的一行：模板只摆数据，不重复算倒计时和金额。 */
 interface BoardRow {
   trip: TripSummary
   cd: Countdown
@@ -173,11 +151,11 @@ interface BoardRow {
 }
 
 function toRow(trip: TripSummary): BoardRow {
-  const checklist = trip.checklist_total ? `清单 ${trip.checklist_done}/${trip.checklist_total}` : '清单未填写'
+  const checklist = trip.checklist_total ? `清单 ${trip.checklist_done}/${trip.checklist_total}` : '未建清单'
   return {
     trip,
     cd: countdownOf(trip.start_date, trip.end_date),
-    range: formatDateRange(trip.start_date, trip.end_date) || '未设置日期',
+    range: formatDateRange(trip.start_date, trip.end_date) || '日期未定',
     money: trip.budget_cents
       ? `${formatMoney(trip.spent_cents)} / ${formatMoney(trip.budget_cents)}`
       : trip.spent_cents
@@ -187,7 +165,6 @@ function toRow(trip: TripSummary): BoardRow {
   }
 }
 
-/** 出发看板：还没走的那几段按日子排队。hero 已经代表了一条，这里列其余的。 */
 const upcomingRest = computed<TripSummary[]>(() => {
   if (tab.value !== 'planning') return []
   return inTab.value
@@ -198,10 +175,8 @@ const upcomingRest = computed<TripSummary[]>(() => {
     )
     .sort(byDeparture)
 })
-/** 看板只列最近三段，但「几段在排队」要说的是总数——截断的是列表，不是事实。 */
 const upcoming = computed(() => upcomingRest.value.slice(0, 3).map(toRow))
 
-/** 回来了却没归档的行程：日期已经走完，status 还停在 planning。跟门面一样只属于规划中档。 */
 const wrapUps = computed<BoardRow[]>(() =>
   tab.value !== 'planning'
     ? []
@@ -212,30 +187,52 @@ const wrapUps = computed<BoardRow[]>(() =>
         .map(toRow),
 )
 
-/** 侧栏的「最近编辑」走服务端那份，同样要过一遍本地黑名单。 */
-const sideTrips = computed(() => {
-  const drop = new Set(hidden.value)
-  return serverTrips.value.filter((t) => !drop.has(t.id)).slice(0, 4)
+const pastedJoinId = computed(() => {
+  const s = rawJoinLink.value.trim()
+  const m = s.match(/\/trip\/([A-Za-z0-9]+)/)
+  return (m ? m[1] : s).toUpperCase()
 })
 
+function submitJoinLink() {
+  if (!pastedJoinId.value) return
+  showJoinLink.value = false
+  const id = pastedJoinId.value
+  rawJoinLink.value = ''
+  go(id)
+}
+
+function onJoinEnter(e: KeyboardEvent) {
+  if (e.isComposing) return
+  e.preventDefault()
+  submitJoinLink()
+}
+
+let hydrateSeq = 0
+
 async function hydrate() {
+  const seq = ++hydrateSeq
   const ids = [...new Set([...recent.value.map((r) => r.id), ...serverTrips.value.map((t) => t.id)])].filter(
     (id) => !hidden.value.includes(id),
   )
   if (!ids.length) return
+  const requestedSet = new Set(ids)
   summaryError.value = ''
   try {
     const res = await apiFetch<{ trips: TripSummary[] }>(`/api/trips/summary?ids=${encodeURIComponent(ids.join(','))}`)
+    if (seq !== hydrateSeq) return
     const next: Record<string, TripSummary> = {}
     for (const s of res.trips) next[s.id] = s
     summaries.value = next
-    // 只在「一次问全了」的前提下摘除失效条目：ids 超过接口上限时，没回话可能只是没问到。
     if (ids.length <= 24) {
       const alive = new Set(res.trips.map((t) => t.id))
-      if (recent.value.some((r) => !alive.has(r.id))) recent.value = pruneRecentTrips(alive)
+      const keep = new Set<string>(alive)
+      for (const r of recent.value) {
+        if (!requestedSet.has(r.id)) keep.add(r.id)
+      }
+      if (recent.value.some((r) => !keep.has(r.id))) recent.value = pruneRecentTrips(keep)
     }
   } catch (err) {
-    summaryError.value = err instanceof Error ? err.message : String(err)
+    if (seq === hydrateSeq) summaryError.value = err instanceof Error ? err.message : String(err)
   }
 }
 
@@ -247,16 +244,10 @@ async function refresh() {
     serverTrips.value = auth.user ? await auth.myTrips().catch(() => [] as MyTrip[]) : []
     await hydrate()
   } finally {
-    // 任何一步翻车都不能把骨架永远留在屏上：加载态必须落地。
     loading.value = false
   }
 }
 
-/**
- * 设置面板里点了「恢复」之后要重画。名单是 localStorage，首页那份 `hidden` 只是它的一个
- * 副本，所以靠 useRecentTrips 的变更版本号通知。只补 hydrate 不重跑 refresh：账号那两份
- * 请求和恢复这件事无关，而恢复出来的那条恰好还没缓存过摘要，非问一次不可。
- */
 watch(hiddenRev, () => {
   hidden.value = readHiddenTrips()
   void hydrate()
@@ -276,11 +267,9 @@ function onCreated(tripId: string) {
   if (tripId) go(tripId)
 }
 
-/** 建好就记账：用户可能只复制了链接就关掉抽屉，那条行程不该因此从首页消失。 */
 function onTripCreated(tripId: string) {
   if (!tripId) return
   recordRecentTrip(tripId)
-  // 光记账不够，还得把它读回来——否则首页停在旧列表上，像没建成。
   void refresh()
 }
 
@@ -288,19 +277,16 @@ function onTripCreated(tripId: string) {
 
 const busy = ref<Record<string, boolean>>({})
 
-// 回执直接写全句：HOME_TABS 的 label 自带「已」字，拼 `已${label}` 会念成「已已归档」。
 const STATUS_RECEIPT: Record<TripStatus, string> = {
   planning: '已放回规划中',
   finished: '已标记为已完成',
   archived: '已归档',
 }
 
-/** receipt 传 null 表示这步是批量操作的一环，播报交给调用方，免得一人喊一句。 */
 function setStatus(tripId: string, next: TripStatus, receipt: string | null = STATUS_RECEIPT[next]) {
   const card = summaries.value[tripId]
   if (!card || card.status === next || busy.value[tripId]) return
   busy.value[tripId] = true
-  // 先落本地再发请求：这一步几乎不会失败，而「点了没反应」比转圈更让人以为没生效。
   summaries.value = { ...summaries.value, [tripId]: { ...card, status: next } }
   apiFetch(`/api/trips/${encodeURIComponent(tripId)}`, {
     method: 'PATCH',
@@ -311,7 +297,8 @@ function setStatus(tripId: string, next: TripStatus, receipt: string | null = ST
       if (receipt) say(receipt)
     })
     .catch((err: Error) => {
-      summaries.value = { ...summaries.value, [tripId]: card }
+      const cur = summaries.value[tripId] ?? card
+      summaries.value = { ...summaries.value, [tripId]: { ...cur, status: card.status } }
       summaryError.value = err.message
     })
     .finally(() => {
@@ -337,23 +324,19 @@ async function removeFromHome(tripId: string) {
   })
   if (!ok) return
   hidden.value = hideTrip(tripId)
-  // 登录用户还有一份服务端足迹，能撤就撤；撤不掉也达到了「首页看不到」的目的。
   if (auth.user) {
     apiFetch(`/api/auth/trips/${encodeURIComponent(tripId)}`, { method: 'DELETE' }).catch(() => {
-      /* 匿名或网络不巧：本地黑名单已经生效，不必为此报错 */
+      /* 本地过滤已生效 */
     })
   }
   say('已从首页移除')
 }
 
 function finishAllWrapUps() {
-  // 先快照：setStatus 会乐观改状态，而 wrapUps 是 computed，边循环边重算会漏掉后半部分。
   const rows = wrapUps.value
   for (const row of rows) setStatus(row.trip.id, 'finished', null)
   if (rows.length) say(`已将 ${rows.length} 段行程标记为完成`)
 }
-
-/* ---------- 账号（可选）：登录入口是整页 /login，这里只管退出 ---------- */
 
 async function logout() {
   await auth.logout()
@@ -363,7 +346,6 @@ async function logout() {
 onMounted(() => {
   checkBackend()
   refresh()
-  // ?create=1：一条链接直接唤起新建抽屉。读完立刻抹掉参数，否则刷新一次弹一次。
   if (route.query.create) {
     showCreate.value = true
     router.replace({ name: 'home' })
@@ -372,53 +354,124 @@ onMounted(() => {
 </script>
 
 <template>
-  <div class="home">
+  <div
+    class="home"
+    :class="{
+      'home--backdrop': showBackdrop,
+      [`home--${backdropMode}`]: true,
+    }"
+  >
+    <PhotoBackdrop v-if="showBackdrop" :mode="backdropMode === 'vivid' ? 'vivid' : 'ambient'" />
     <header class="homebar">
-      <h1 class="homebar__brand"><Compass class="ic homebar__mark" :size="18" /> TourPlanOpt</h1>
-      <div class="homebar__right">
-        <button class="iconbtn" type="button" title="设置" aria-label="设置" @click="settings.show()">
-          <Settings :size="15" />
-        </button>
-        <template v-if="auth.user">
-          <span class="homebar__who">
-            <span class="homebar__avatar" :title="auth.user.name">{{ auth.user.name.slice(0, 1) }}</span>
-            {{ auth.user.name }}
+      <div class="homebar__inner">
+        <RouterLink class="homebar__brand" to="/">
+          <span class="homebar__mark" aria-hidden="true">
+            <Compass :size="15" />
           </span>
-          <button class="iconbtn" type="button" title="退出登录" @click="logout"><X :size="15" /></button>
-        </template>
-        <RouterLink v-else class="btn btn--sm homebar__auth" :to="{ name: 'login' }">
-          <LogIn class="ic" :size="13" /> 登录
+          <span>TourPlanOpt</span>
         </RouterLink>
-        <button class="btn btn--sm btn--primary" type="button" @click="showCreate = true">
-          <Plus class="ic" :size="13" /> 新建行程
-        </button>
+
+        <div class="homebar__right">
+          <button
+            class="iconbtn"
+            type="button"
+            title="使用指南"
+            aria-label="查看使用指南"
+            @click="showGuide = true"
+          >
+            <CircleHelp :size="16" />
+          </button>
+          <button
+            class="iconbtn"
+            type="button"
+            title="设置与偏好"
+            aria-label="设置与偏好"
+            @click="settings.show()"
+          >
+            <Settings :size="16" />
+          </button>
+          <template v-if="auth.user">
+            <span class="homebar__who">
+              <span class="homebar__avatar" :title="auth.user.name">{{ auth.user.name.slice(0, 1) }}</span>
+              <span class="homebar__uname">{{ auth.user.name }}</span>
+            </span>
+            <button class="iconbtn" type="button" title="退出登录" aria-label="退出登录" @click="logout">
+              <X :size="15" />
+            </button>
+          </template>
+          <RouterLink v-else class="btn btn--sm homebar__auth" :to="{ name: 'login' }">
+            <LogIn class="ic" :size="13" /> 登录
+          </RouterLink>
+          <button class="btn btn--sm btn--primary homebar__create" type="button" @click="showCreate = true">
+            <Plus class="ic" :size="13" /> 新建行程
+          </button>
+        </div>
       </div>
     </header>
 
-    <div class="home__wrap">
-      <main class="home__main">
-        <!-- 公告排在最前而不是塞进某个看板：它说的是「这份数据还有几天」，与列表状态无关，
-             读完点掉即可（记在本机，见 NoticeBar）。 -->
-        <NoticeBar class="reveal reveal--fade" />
+    <main class="home__wrap">
+      <NoticeBar show-login-action class="reveal reveal--fade" />
 
-        <!-- 首屏取数期间不能整块留白：那看起来像坏了。骨架先占住门面与网格的位置，
-             眼睛有的等，列表回来再原位换成真卡。 -->
-        <div v-if="loading && !trips.length" class="home__loading" aria-label="正在加载行程" aria-busy="true">
-          <div class="skeleton" style="height: 170px" />
-          <div class="sec__grid">
-            <div v-for="i in 4" :key="i" class="skeleton" style="height: 168px" />
-          </div>
+      <div v-if="loading && !trips.length" class="home__loading" aria-label="正在加载行程" aria-busy="true">
+        <div class="skeleton" style="height: 296px; border-radius: var(--radius-xl)" />
+        <div class="sec__grid">
+          <div v-for="i in 3" :key="i" class="skeleton" style="height: 240px; border-radius: var(--radius-lg)" />
+        </div>
+      </div>
+
+      <template v-else-if="trips.length">
+        <!-- 顶部画廊导航条：Airbnb 极简细线 Tabs + 分享链接快速加入 -->
+        <div class="home__bar reveal reveal--fade" :style="{ '--base': '30ms' }">
+          <nav class="hometabs" role="tablist" aria-label="行程状态">
+            <button
+              v-for="item in HOME_TABS"
+              :key="item.key"
+              class="hometabs__btn"
+              :class="{ 'hometabs__btn--on': tab === item.key }"
+              type="button"
+              role="tab"
+              :aria-selected="tab === item.key"
+              @click="tab = item.key"
+            >
+              <span>{{ item.label }}</span>
+              <span class="hometabs__n tiny">{{ counts[item.key] }}</span>
+            </button>
+          </nav>
+
+          <button
+            class="btn btn--sm btn--ghost home__joinbtn"
+            :class="{ 'home__joinbtn--on': showJoinLink }"
+            type="button"
+            @click="showJoinLink = !showJoinLink"
+          >
+            <Link2 class="ic" :size="13" />
+            <span>打开<span class="home__join-long">分享</span>链接</span>
+          </button>
         </div>
 
-        <div v-if="trips.length" class="tabs reveal reveal--fade" :style="{ '--base': '40ms' }">
-          <SegmentedControl v-model="tabModel" :options="tabOptions" label="行程状态" />
-        </div>
+        <form v-if="showJoinLink" class="joinbar card" @submit.prevent="submitJoinLink">
+          <Link2 class="ic joinbar__ic" :size="15" />
+          <input
+            v-model="rawJoinLink"
+            class="joinbar__input"
+            type="text"
+            placeholder="粘贴朋友发来的分享链接或行程 ID，直接进入协同编辑"
+            autocomplete="off"
+            spellcheck="false"
+            @keydown.enter="onJoinEnter"
+          />
+          <button class="btn btn--sm btn--primary" type="submit" :disabled="!pastedJoinId">
+            打开 <ArrowRight class="ic" :size="13" />
+          </button>
+        </form>
 
-        <!-- 待收尾排在最上面：这是唯一一个「再不做就忘了」的动作，别的都能等。 -->
-        <section v-if="wrapUps.length" class="board board--warn card reveal" :style="{ '--base': '120ms' }">
+        <!-- 行动看板：待收尾 & 即将出发 -->
+        <section v-if="wrapUps.length" class="board board--warn card reveal" :style="{ '--base': '80ms' }">
           <div class="board__head">
             <h2 class="board__title"><CheckCheck class="ic" :size="14" /> 已结束，待收尾</h2>
-            <button v-if="wrapUps.length > 1" class="btn btn--sm" type="button" @click="finishAllWrapUps">全部标记完成</button>
+            <button v-if="wrapUps.length > 1" class="btn btn--sm" type="button" @click="finishAllWrapUps">
+              全部标记完成
+            </button>
           </div>
           <ul class="board__list">
             <li v-for="row in wrapUps" :key="row.trip.id" class="board__item">
@@ -426,12 +479,14 @@ onMounted(() => {
                 <span class="board__name">{{ row.trip.title || '未命名行程' }}</span>
                 <span class="tiny muted board__meta">{{ row.range }} · {{ row.trip.place_count }} 个地点</span>
               </button>
-              <button class="btn btn--sm btn--ghost" type="button" @click="setStatus(row.trip.id, 'finished')">标记完成</button>
+              <button class="btn btn--sm btn--ghost" type="button" @click="setStatus(row.trip.id, 'finished')">
+                标记完成
+              </button>
             </li>
           </ul>
         </section>
 
-        <section v-if="upcoming.length" class="board card reveal" :style="{ '--base': '170ms' }">
+        <section v-if="upcoming.length" class="board card reveal" :style="{ '--base': '110ms' }">
           <div class="board__head">
             <h2 class="board__title"><CalendarClock class="ic" :size="14" /> 接下来要走</h2>
             <span class="tiny muted">另有 {{ upcomingRest.length }} 段在排队</span>
@@ -448,6 +503,7 @@ onMounted(() => {
           </ul>
         </section>
 
+        <!-- 焦点精选大卡 -->
         <HomeHero
           v-if="hero"
           :trip="hero"
@@ -455,137 +511,219 @@ onMounted(() => {
           :style="{ '--base': '60ms' }"
           @open="go(hero.id)"
           @finish="setStatus(hero.id, 'finished')"
+          @status="setStatus(hero.id, $event)"
+          @hide="removeFromHome(hero.id)"
+          @copy="copyLink(hero.id)"
         />
 
-        <template v-else-if="!loading && !trips.length">
-          <section class="welcome card reveal reveal--lg" :style="{ '--base': '60ms' }">
-            <div class="welcome__text">
-              <h1>把想去的地方，<br />变成走得完的行程</h1>
-              <p class="muted">创建一个行程，把链接分享给同行的人。多人可同时添加地点，路线自动计算。</p>
-              <button class="btn btn--primary" type="button" @click="showCreate = true">
-                <Plus class="ic" :size="14" /> 新建第一段行程
-              </button>
-            </div>
-            <svg class="welcome__art" viewBox="0 0 220 120" aria-hidden="true">
-              <path
-                d="M14 104C46 104 50 34 86 34s40 62 74 62 30-44 46-44"
-                fill="none"
-                stroke="currentColor"
-                stroke-width="2.5"
-                stroke-linecap="round"
-                stroke-dasharray="2 9"
-              />
-              <circle cx="14" cy="104" r="5" fill="currentColor" />
-              <circle cx="160" cy="96" r="5" fill="currentColor" />
-              <circle cx="206" cy="52" r="5" fill="currentColor" />
-            </svg>
-          </section>
-
-          <section class="steps reveal reveal--fade" :style="{ '--base': '150ms' }">
-            <div class="steps__item">
-              <span class="steps__no">1</span>
-              <div>
-                <h3 class="steps__title">创建行程</h3>
-                <p class="steps__desc">只需填写标题，城市与天数可后续补充。</p>
-              </div>
-            </div>
-            <div class="steps__item">
-              <span class="steps__no">2</span>
-              <div>
-                <h3 class="steps__title">分享链接</h3>
-                <p class="steps__desc">同行者打开链接即可加入，无需注册账号。</p>
-              </div>
-            </div>
-            <div class="steps__item">
-              <span class="steps__no">3</span>
-              <div>
-                <h3 class="steps__title">协同排线</h3>
-                <p class="steps__desc">地点汇总后生成时间线，顺序可一键优化。</p>
-              </div>
-            </div>
-          </section>
-        </template>
-
-        <section v-if="trips.length" class="sec">
-          <div v-if="grid.length" class="sec__head reveal reveal--fade" :style="{ '--base': '220ms' }">
-            <h2>我的行程</h2>
+        <!-- 其余行程画廊网格 -->
+        <section v-if="grid.length" class="sec">
+          <div class="sec__head reveal reveal--fade" :style="{ '--base': '160ms' }">
+            <h2>{{ hero ? '其余行程' : '行程列表' }}</h2>
             <span class="tiny muted">{{ grid.length }} 段</span>
           </div>
-          <div v-if="grid.length" class="sec__grid">
+          <div class="sec__grid">
             <TripCard
               v-for="(t, i) in grid"
               :key="t.id"
               :trip="t.summary"
               :trip-id="t.id"
               class="reveal"
-              :style="{ '--i': i > 6 ? 6 : i, '--base': '260ms' }"
+              :style="{ '--i': i > 6 ? 6 : i, '--base': '180ms' }"
               @status="setStatus(t.id, $event)"
               @hide="removeFromHome(t.id)"
               @copy="copyLink(t.id)"
             />
             <button
+              v-if="tab === 'planning'"
               class="newcard reveal"
               type="button"
-              :style="{ '--i': grid.length > 6 ? 7 : grid.length, '--base': '260ms' }"
+              :style="{ '--i': grid.length > 6 ? 7 : grid.length, '--base': '180ms' }"
               @click="showCreate = true"
             >
-              <Plus class="ic" :size="18" />
-              <span>再建一段行程</span>
+              <span class="newcard__plus"><Plus :size="18" /></span>
+              <span class="newcard__label">再建一段行程</span>
+              <span class="tiny muted">支持多人链接协同</span>
             </button>
           </div>
-          <p v-else-if="!loading && !inTab.length" class="tiny sec__empty">
-            {{ tab === 'archived' ? '归档区暂无行程。行程结束后可先标记完成，再归档以保持首页简洁。' : '当前分类暂无行程。' }}
+        </section>
+
+        <!-- 单行程时下方自然衔接条：防止页面底部悬空，并保留快速新建/加入入口 -->
+        <section v-else-if="hero" class="nextbar reveal reveal--fade" :style="{ '--base': '160ms' }">
+          <div class="nextbar__text">
+            <strong>准备下一段旅行，或加入同伴的行程？</strong>
+            <span class="tiny muted">每一段行程都有独立分享链接，发给好友即可实时共编</span>
+          </div>
+          <div class="nextbar__acts">
+            <button class="btn btn--sm" type="button" @click="showJoinLink = true">
+              <Link2 class="ic" :size="13" /> 打开链接
+            </button>
+            <button class="btn btn--sm btn--primary" type="button" @click="showCreate = true">
+              <Plus class="ic" :size="13" /> 新建一段行程
+            </button>
+          </div>
+        </section>
+
+        <!-- 当前分类为空（例如已完成 / 已归档暂无条目） -->
+        <section v-else class="sec__empty card reveal reveal--fade">
+          <p class="sec__empty-title">
+            {{ tab === 'archived' ? '归档区暂无行程' : tab === 'finished' ? '暂无已完成的行程' : '暂无规划中的行程' }}
           </p>
+          <p class="tiny muted">
+            {{
+              tab === 'archived'
+                ? '行程结束后可先标记完成，再归档以保持首页清爽。'
+                : tab === 'finished'
+                  ? '旅途结束后在卡片菜单中选择「标记为已完成」，它会收藏在这里。'
+                  : '创建一段新行程，或通过分享链接加入同行者的规划。'
+            }}
+          </p>
+          <button
+            v-if="tab === 'planning'"
+            class="btn btn--sm btn--primary"
+            type="button"
+            @click="showCreate = true"
+          >
+            <Plus class="ic" :size="13" /> 新建行程
+          </button>
+          <button v-else class="btn btn--sm" type="button" @click="tab = 'planning'">
+            回到规划中 ({{ counts.planning }})
+          </button>
         </section>
+      </template>
 
-        <p v-if="summaryError" class="tiny home__note">
-          {{ summaryError }}，行程内容加载失败。
-          <!-- 「稍后重试」却不给键：就地放一颗重试，别让用户自己想起来刷新整页。 -->
-          <button class="btn btn--sm btn--ghost" type="button" @click="hydrate">重试</button>
-        </p>
-      </main>
-
-      <aside class="home__side">
-        <section class="card side reveal" :style="{ '--base': '300ms' }">
-          <h2 class="side__title"><Route class="ic" :size="14" /> 怎么用</h2>
-          <ol class="side__steps">
-            <li><Search class="ic" :size="13" /> 搜索地点，或从「发现」中添加；在地图上右键也可直接加入</li>
-            <li><Zap class="ic" :size="13" /> 添加地点后自动生成时间线，点击优化可获得最短路线</li>
-            <li><Link2 class="ic" :size="13" /> 同一条链接多人同时编辑，改动实时同步</li>
-          </ol>
-        </section>
-
-        <section v-if="sideTrips.length" class="card side reveal" :style="{ '--base': '360ms' }">
-          <h2 class="side__title">最近编辑</h2>
-          <ul class="side__list">
-            <li v-for="t in sideTrips" :key="t.id">
-              <button class="side__row" type="button" @click="go(t.id)">
-                <span class="side__row-title">{{ t.title || '未命名行程' }}</span>
-                <span class="tiny muted">{{ formatAgo(t.last_seen) }}</span>
+      <!-- 0 行程首次欢迎态 -->
+      <template v-else-if="!loading && !trips.length">
+        <section class="welcome card reveal reveal--lg" :style="{ '--base': '0ms' }">
+          <div class="welcome__text">
+            <span class="welcome__eyebrow tiny">多人协同旅行画册</span>
+            <h1>把想去的地方，<br />变成走得完的行程</h1>
+            <p class="muted">创建一个行程，把链接分享给同行的人。多人可同时添加地点，路线自动计算、时间线实时同步。</p>
+            <div class="welcome__acts">
+              <button class="btn btn--primary welcome__cta" type="button" @click="showCreate = true">
+                <Plus class="ic" :size="15" /> 新建第一段行程
               </button>
-            </li>
-          </ul>
+              <button class="btn" type="button" @click="showJoinLink = !showJoinLink">
+                <Link2 class="ic" :size="14" /> 已有分享链接？
+              </button>
+            </div>
+          </div>
+          <svg class="welcome__art" viewBox="0 0 240 132" aria-hidden="true">
+            <path
+              d="M16 112C50 112 56 36 94 36s42 68 78 68 34-48 52-48"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="2.5"
+              stroke-linecap="round"
+              stroke-dasharray="2 9"
+            />
+            <circle cx="16" cy="112" r="5" fill="currentColor" />
+            <circle cx="94" cy="36" r="4" fill="currentColor" opacity="0.55" />
+            <circle cx="172" cy="104" r="5" fill="currentColor" />
+            <circle cx="224" cy="56" r="5" fill="currentColor" />
+          </svg>
         </section>
-      </aside>
-    </div>
 
-    <footer class="home__foot reveal reveal--fade" :style="{ '--base': '420ms' }">
-      <span class="dot dot--pulse" :class="backend.ok ? 'dot--ok' : 'dot--warn'" />
-      <span class="tiny muted">{{ backend.ok ? '本机服务正常' : '本机服务没有连接上' }}</span>
-      <button v-if="!backend.ok" class="btn btn--sm btn--ghost" type="button" @click="checkBackend">重试</button>
-      <details v-if="!backend.ok" class="home__foot-tech">
-        <summary class="tiny muted">详情</summary>
-        <p class="tiny home__foot-hint">
-          在 backend/ 目录执行
-          <code>uv run uvicorn app.main:app --reload</code>
-        </p>
-        <p class="tiny home__foot-hint mono">原始错误：{{ backend.detail }}</p>
-      </details>
-    </footer>
+        <form v-if="showJoinLink" class="joinbar card" @submit.prevent="submitJoinLink">
+          <Link2 class="ic joinbar__ic" :size="15" />
+          <input
+            v-model="rawJoinLink"
+            class="joinbar__input"
+            type="text"
+            placeholder="粘贴完整的分享链接或行程 ID"
+            autocomplete="off"
+            spellcheck="false"
+            @keydown.enter="onJoinEnter"
+          />
+          <button class="btn btn--sm btn--primary" type="submit" :disabled="!pastedJoinId">
+            打开 <ArrowRight class="ic" :size="13" />
+          </button>
+        </form>
 
-    <button class="fab reveal reveal--pop" type="button" :style="{ '--base': '520ms' }" @click="showCreate = true">
+        <section class="steps reveal reveal--fade" :style="{ '--base': '60ms' }">
+          <div class="steps__item card">
+            <span class="steps__no">1</span>
+            <div>
+              <h3 class="steps__title">创建行程</h3>
+              <p class="steps__desc">只需填写标题，城市与天数可后续随时补充。</p>
+            </div>
+          </div>
+          <div class="steps__item card">
+            <span class="steps__no">2</span>
+            <div>
+              <h3 class="steps__title">分享链接</h3>
+              <p class="steps__desc">同行者打开链接即可加入，无需注册账号。</p>
+            </div>
+          </div>
+          <div class="steps__item card">
+            <span class="steps__no">3</span>
+            <div>
+              <h3 class="steps__title">协同排线</h3>
+              <p class="steps__desc">地点汇总后自动生成时间线，支持一键顺路优化。</p>
+            </div>
+          </div>
+        </section>
+      </template>
+
+      <p v-if="summaryError" class="tiny home__note">
+        {{ summaryError }}，行程内容加载失败。
+        <button class="btn btn--sm btn--ghost" type="button" @click="hydrate">重试</button>
+      </p>
+
+      <!-- 仅在后端未连接时才出现诊断提示，服务正常时保持画布完全纯净 -->
+      <section v-if="!backend.ok" class="home__foot card">
+        <div class="home__foot-row">
+          <span class="dot dot--pulse dot--warn" />
+          <span class="tiny">后端服务暂时未响应，列表与实时协同暂不可用</span>
+          <button class="btn btn--sm" type="button" @click="checkBackend">重新检测</button>
+        </div>
+        <details class="home__foot-tech">
+          <summary class="tiny muted">开发者诊断详情</summary>
+          <p class="tiny home__foot-hint">
+            在 backend/ 目录执行 <code>uv run uvicorn app.main:app --reload</code>
+          </p>
+          <p class="tiny home__foot-hint mono">{{ backend.detail }}</p>
+        </details>
+      </section>
+    </main>
+
+    <button class="fab reveal reveal--pop" type="button" :style="{ '--base': '360ms' }" @click="showCreate = true">
       <Plus class="ic" :size="16" /> 新建行程
     </button>
+
+    <AppModal
+      v-if="showGuide"
+      :autofocus="false"
+      title="怎么使用 TourPlanOpt"
+      sub="从定下目的地到一起出发，只需三步"
+      @close="showGuide = false"
+    >
+      <div class="guide">
+        <ol class="guide__list">
+          <li>
+            <span class="guide__ic"><Search :size="15" /></span>
+            <div>
+              <strong>快速收集想去的地方</strong>
+              <p class="tiny muted">在行程中搜索地点，或打开「发现」挑热门景点与美食；在地图空白处右键（手机长按）也可直接落点。</p>
+            </div>
+          </li>
+          <li>
+            <span class="guide__ic"><Zap :size="15" /></span>
+            <div>
+              <strong>自动排程与顺路优化</strong>
+              <p class="tiny muted">添加地点后自动推算路途耗时与时间线，可随时拖动调整或固定某站时刻，点击「顺路优化」减少折返。</p>
+            </div>
+          </li>
+          <li>
+            <span class="guide__ic"><Route :size="15" /></span>
+            <div>
+              <strong>一条链接多人实时共编</strong>
+              <p class="tiny muted">复制行程分享链接发给同行者，无需登录即可同步增删景点、勾选行前清单、AA 记账和聊天。</p>
+            </div>
+          </li>
+        </ol>
+      </div>
+    </AppModal>
 
     <CreateTripDialog v-if="showCreate" @created="onTripCreated" @done="onCreated" @cancel="showCreate = false" />
   </div>
@@ -593,46 +731,143 @@ onMounted(() => {
 
 <style scoped>
 .home {
+  position: relative;
   display: flex;
   flex-direction: column;
   min-height: 100%;
+  background:
+    radial-gradient(ellipse 90% 320px at 50% 0%, color-mix(in srgb, var(--surface) 72%, transparent), transparent),
+    var(--bg);
 }
 
-/* ---------- 应用栏 ---------- */
-/* 顶栏是一条横贯屏幕的玻璃（F 的 .tb）：白底 .76 而不是 mock 的 .6——
-   它压在最暗的照片段上也必须托得住 --text-2，账在 :root 的玻璃段。 */
+.home--backdrop {
+  background: transparent;
+}
+
+.home--backdrop .homebar {
+  border-bottom-color: var(--glass-border);
+}
+
+.home--backdrop .home__wrap {
+  position: relative;
+  z-index: 1;
+}
+
+/* 有动态背景时统一用高密度清透微磨砂融底，兼顾自然光影呼吸与正文可读性 */
+.home.home--backdrop :deep(.card),
+.home.home--backdrop :deep(.notice) {
+  background: color-mix(in srgb, var(--surface) 88%, transparent);
+  border-color: var(--glass-border);
+  -webkit-backdrop-filter: blur(12px);
+  backdrop-filter: blur(12px);
+  box-shadow: var(--shadow-sm), var(--edge);
+}
+
+.home.home--vivid :deep(.card),
+.home.home--vivid :deep(.notice) {
+  background: color-mix(in srgb, var(--surface) 91%, transparent);
+  -webkit-backdrop-filter: blur(14px);
+  backdrop-filter: blur(14px);
+}
+
+.home.home--backdrop :deep(.board--warn) {
+  border-color: var(--warn-border);
+}
+
+.home.home--backdrop :deep(.hero) {
+  box-shadow: var(--shadow-md), var(--edge);
+}
+
+.home.home--backdrop :deep(.hero__content) {
+  background: transparent;
+}
+
+.home.home--backdrop :deep(.stat) {
+  background: color-mix(in srgb, var(--surface-2) 78%, transparent);
+}
+
+.home--backdrop .home__bar {
+  padding: 0 10px 0 6px;
+  background: var(--glass);
+  border: 1px solid var(--glass-border);
+  border-radius: var(--radius-lg);
+  -webkit-backdrop-filter: blur(12px);
+  backdrop-filter: blur(12px);
+  box-shadow: var(--shadow-sm), var(--edge);
+}
+
+.home--backdrop .hometabs__btn {
+  height: 44px;
+}
+
+.home--backdrop .hometabs__btn--on::after {
+  bottom: 0;
+}
+
+.home--backdrop .sec__head {
+  padding: 7px 14px;
+  background: color-mix(in srgb, var(--surface) 84%, transparent);
+  border: 1px solid var(--glass-border);
+  border-radius: var(--radius);
+  -webkit-backdrop-filter: blur(10px);
+  backdrop-filter: blur(10px);
+  box-shadow: var(--shadow-sm);
+}
+
+.home--backdrop .nextbar,
+.home--backdrop .newcard {
+  background: color-mix(in srgb, var(--surface) 86%, transparent);
+  border-color: color-mix(in srgb, var(--text) 18%, transparent);
+  -webkit-backdrop-filter: blur(12px);
+  backdrop-filter: blur(12px);
+}
+
+.home--backdrop .newcard:hover {
+  background: var(--surface);
+  border-color: var(--accent);
+}
+
+/* ---------- 顶栏：通栏细底线 + 内芯对齐主内容宽 ---------- */
 .homebar {
   position: sticky;
   top: 0;
   z-index: var(--z-nav);
+  flex: 0 0 var(--header-total-h);
+  height: var(--header-total-h);
+  padding: var(--sat) 24px 0;
+  background: var(--glass);
+  -webkit-backdrop-filter: blur(10px);
+  backdrop-filter: blur(10px);
+  border-bottom: 1px solid var(--border);
+}
+
+.homebar__inner {
   display: flex;
   gap: 10px;
   align-items: center;
-  /* 与行程页顶栏同一条规则：实占含状态栏让位，内容行高仍是 --header-h。 */
-  flex: 0 0 var(--header-total-h);
-  height: var(--header-total-h);
-  padding: var(--sat) 20px 0;
-  background: var(--glass);
-  border-bottom: 1px solid var(--border);
-  -webkit-backdrop-filter: var(--glass-blur);
-  backdrop-filter: var(--glass-blur);
+  width: 100%;
+  max-width: 1120px;
+  height: 100%;
+  margin: 0 auto;
 }
 
 .homebar__brand {
   display: inline-flex;
-  gap: 7px;
+  gap: 8px;
   align-items: center;
-  font-size: calc(15px * var(--fs-scale));
+  font-family: var(--font-display);
+  font-size: calc(16px * var(--fs-scale));
   font-weight: 700;
-  letter-spacing: 0.01em;
+  letter-spacing: var(--ls-tight);
+  color: var(--text);
+  text-decoration: none;
 }
 
-/* 品牌标＝一颗珊瑚圆片（F 的 .brandmark），跟果冻按钮同一块色。 */
 .homebar__mark {
   display: grid;
   place-items: center;
-  width: 26px;
-  height: 26px;
+  width: 28px;
+  height: 28px;
   color: var(--accent-ink);
   background: var(--accent);
   border-radius: 50%;
@@ -645,11 +880,14 @@ onMounted(() => {
   margin-left: auto;
 }
 
-/* 登录入口是个链接（跳到整页 /login），但读起来要跟旁边的按钮一样是贴纸：
-   .btn 那套描边与字色是写给 button 的，链接得自己把下划线和链接蓝抹掉。 */
 .homebar__auth {
   color: inherit;
   text-decoration: none;
+}
+
+.homebar__create {
+  border-radius: var(--radius-pill);
+  padding-inline: 14px;
 }
 
 .homebar__who {
@@ -666,71 +904,128 @@ onMounted(() => {
   place-items: center;
   width: 26px;
   height: 26px;
+  font-size: calc(12px * var(--fs-scale));
   color: var(--accent-ink);
   font-weight: 700;
   background: var(--accent);
   border-radius: 50%;
 }
 
-/* ---------- 版式 ---------- */
+/* ---------- 居中单栏画廊主体 ---------- */
 .home__wrap {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) 312px;
-  gap: 22px;
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  gap: 20px;
   width: 100%;
-  max-width: 1240px;
+  max-width: 1168px;
   margin: 0 auto;
-  padding: 22px 20px 24px;
+  padding: 24px 24px 48px;
 }
 
-.home__main {
+/* ---------- 顶部状态页签栏（与 TripView.panebar 同源的细线指示语言） ---------- */
+.home__bar {
   display: flex;
-  flex-direction: column;
-  gap: 22px;
-  min-width: 0;
-}
-
-.home__side {
-  display: flex;
-  flex-direction: column;
-  gap: 14px;
-}
-
-.sec__head {
-  display: flex;
-  gap: 8px;
-  align-items: baseline;
-  margin-bottom: 10px;
-}
-.sec__head h2 {
-  font-size: calc(15px * var(--fs-scale));
-}
-.sec__head .muted {
-  margin-left: auto;
-}
-
-.sec__grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(212px, 1fr));
   gap: 12px;
+  align-items: center;
+  justify-content: space-between;
+  border-bottom: 1px solid var(--border);
 }
 
-.sec__empty {
-  padding: 22px 16px;
-  margin: 0;
+.hometabs {
+  display: flex;
+  gap: 4px;
+}
+
+.hometabs__btn {
+  position: relative;
+  display: inline-flex;
+  gap: 6px;
+  align-items: center;
+  height: 40px;
+  padding: 0 12px;
+  font-size: calc(14px * var(--fs-scale));
+  font-weight: 500;
   color: var(--text-3);
-  text-align: center;
-  border: 1px dashed var(--hairline);
+  background: transparent;
+  border: 0;
+  white-space: nowrap;
+  transition: color var(--dur-fast) var(--ease);
+}
+
+.hometabs__btn:hover:not(.hometabs__btn--on) {
+  color: var(--text);
+}
+
+.hometabs__btn--on {
+  font-weight: 700;
+  color: var(--text);
+}
+
+.hometabs__btn--on::after {
+  position: absolute;
+  right: 8px;
+  bottom: -1px;
+  left: 8px;
+  height: 2px;
+  content: '';
+  background: var(--accent);
+  border-radius: 2px 2px 0 0;
+}
+
+.hometabs__n {
+  padding: 1px 6px;
+  font-size: calc(11px * var(--fs-scale));
+  font-variant-numeric: tabular-nums;
+  color: var(--text-3);
+  background: var(--surface-2);
+  border-radius: var(--radius-pill);
+}
+
+.hometabs__btn--on .hometabs__n {
+  color: var(--accent-strong);
+  background: var(--accent-soft);
+}
+
+.home__joinbtn {
+  flex: 0 0 auto;
+  color: var(--text-2);
+  white-space: nowrap;
+}
+.home__joinbtn--on {
+  color: var(--accent-strong);
+  background: var(--accent-soft);
+}
+
+/* 快速加入分享链接条 */
+.joinbar {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  padding: 8px 10px 8px 14px;
   border-radius: var(--radius);
+  --rise: 6px;
+  animation: rise-in var(--dur) var(--ease-out) backwards;
 }
 
-/* ---------- 状态分档 + 出发看板 ---------- */
-.tabs {
-  max-width: 460px;
+.joinbar__ic {
+  color: var(--text-3);
 }
 
+.joinbar__input {
+  flex: 1 1 auto;
+  min-width: 0;
+  padding: 4px 0;
+  font-size: calc(13.5px * var(--fs-scale));
+  background: transparent;
+  border: 0;
+  outline: none;
+}
+
+/* ---------- 行动看板 ---------- */
 .board {
-  padding: 12px 14px 6px;
+  padding: 14px 18px 8px;
+  border-radius: var(--radius-lg);
 }
 .board__head {
   display: flex;
@@ -741,14 +1036,14 @@ onMounted(() => {
   display: inline-flex;
   gap: 6px;
   align-items: center;
-  font-size: calc(13px * var(--fs-scale));
-  color: var(--text-2);
+  font-size: calc(13.5px * var(--fs-scale));
+  font-weight: 700;
+  color: var(--text);
 }
 .board__head .muted {
   margin-left: auto;
 }
 .board--warn {
-  background: linear-gradient(140deg, var(--warn-soft), var(--surface) 62%);
   border-color: var(--warn-border);
 }
 .board--warn .board__title .ic {
@@ -759,14 +1054,14 @@ onMounted(() => {
   display: flex;
   flex-direction: column;
   padding: 0;
-  margin: 8px 0 0;
+  margin: 10px 0 0;
   list-style: none;
 }
 .board__item {
   display: flex;
   gap: 10px;
   align-items: center;
-  padding: 8px 0;
+  padding: 9px 0;
   border-top: 1px dashed var(--border);
 }
 .board__row {
@@ -799,12 +1094,9 @@ onMounted(() => {
   font-size: var(--t-micro);
   font-weight: 600;
   color: var(--text-2);
-  background: color-mix(in srgb, var(--text) 7%, transparent);
+  background: var(--surface-2);
   border-radius: var(--radius-pill);
 }
-/* 实心用 --ember-deep（深陶土），字用 --ember-deep-ink（白）——不能拿 --ember-ink，
-   那是给亮陶土块配的近黑墨，压到深陶土上只剩 1.4:1。两个方向都算过：亮主题 6.5:1，
-   深色主题下 --ember-deep 反成浅桃、ink 跟着翻回近黑，仍然 7:1 以上。 */
 .board__count--soon {
   color: var(--ember-deep-ink);
   background: var(--ember-deep);
@@ -821,7 +1113,6 @@ onMounted(() => {
   opacity: 1;
   transform: translateX(3px);
 }
-/* 触屏没有 hover：箭头常驻，否则这一行看起来不像能点。 */
 @media (hover: none) {
   .board__go {
     opacity: 1;
@@ -831,69 +1122,200 @@ onMounted(() => {
   }
 }
 
-/* ---------- 首次来的欢迎卡 ---------- */
+/* ---------- 行程网格 ---------- */
+.sec {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.sec__head {
+  display: flex;
+  gap: 8px;
+  align-items: baseline;
+}
+.sec__head h2 {
+  font-size: calc(16px * var(--fs-scale));
+}
+.sec__head .muted {
+  margin-left: auto;
+}
+
+.sec__grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+  gap: 20px;
+}
+
+/* 单行程衔接行动条 */
+.nextbar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 14px 20px;
+  align-items: center;
+  justify-content: space-between;
+  padding: 16px 20px;
+  background: color-mix(in srgb, var(--surface) 65%, transparent);
+  border: 1.5px dashed var(--hairline);
+  border-radius: var(--radius-lg);
+}
+.nextbar__text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.nextbar__text strong {
+  font-size: calc(14px * var(--fs-scale));
+  color: var(--text);
+}
+.nextbar__acts {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+
+.sec__empty {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  align-items: center;
+  padding: 40px 24px;
+  text-align: center;
+  border-radius: var(--radius-lg);
+}
+.sec__empty-title {
+  margin: 0;
+  font-family: var(--font-display);
+  font-size: calc(16px * var(--fs-scale));
+  font-weight: 700;
+  color: var(--text);
+}
+.sec__empty p {
+  margin: 0 0 6px;
+}
+
+/* 新建卡 */
+.newcard {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  align-items: center;
+  justify-content: center;
+  min-height: 220px;
+  padding: 20px;
+  color: var(--text-2);
+  background: color-mix(in srgb, var(--surface) 65%, transparent);
+  border: 1.5px dashed var(--hairline);
+  border-radius: var(--radius-lg);
+  transition:
+    color var(--dur) var(--ease),
+    border-color var(--dur) var(--ease),
+    background var(--dur) var(--ease),
+    transform var(--dur) var(--ease);
+}
+.newcard:hover {
+  color: var(--accent-strong);
+  background: var(--surface);
+  border-color: var(--accent);
+  transform: translateY(-2px);
+}
+.newcard__plus {
+  display: grid;
+  place-items: center;
+  width: 40px;
+  height: 40px;
+  border-radius: 50%;
+  background: var(--surface-2);
+  transition: background var(--dur) var(--ease), color var(--dur) var(--ease);
+}
+.newcard:hover .newcard__plus {
+  color: var(--accent-ink);
+  background: var(--accent);
+}
+.newcard__label {
+  font-size: calc(14px * var(--fs-scale));
+  font-weight: 600;
+}
+
+/* ---------- 首次欢迎态 ---------- */
 .welcome {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 200px;
-  gap: 16px;
+  grid-template-columns: minmax(0, 1.3fr) 240px;
+  gap: 24px;
   align-items: center;
-  padding: 24px;
-  background: linear-gradient(140deg, var(--accent-soft), var(--surface) 58%);
+  padding: 36px 36px;
+  border-radius: var(--radius-xl);
+  box-shadow: var(--shadow-md);
 }
 
 .welcome__text {
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 12px;
   align-items: flex-start;
 }
+.welcome__eyebrow {
+  padding: 3px 10px;
+  font-weight: 600;
+  color: var(--accent-strong);
+  background: var(--accent-soft);
+  border-radius: var(--radius-pill);
+}
 .welcome__text h1 {
-  font-size: clamp(22px, 3.4vw, 30px);
-  line-height: 1.25;
+  font-size: clamp(24px, 3.4vw, 34px);
+  line-height: 1.22;
 }
 .welcome__text p {
   margin: 0;
-  max-width: 46ch;
+  max-width: 48ch;
+  line-height: 1.65;
+}
+.welcome__acts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-top: 6px;
+}
+.welcome__cta {
+  padding: 10px 20px;
+  border-radius: var(--radius-pill);
 }
 
 .welcome__art {
   width: 100%;
   color: var(--accent);
-  opacity: 0.5;
+  opacity: 0.55;
 }
 
 .steps {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 18px;
-  margin-top: 16px;
-  padding: 16px 18px;
-  border: 1px solid var(--border);
-  border-radius: var(--radius);
-  background: color-mix(in srgb, var(--surface) 62%, transparent);
+  gap: 16px;
 }
 .steps__item {
   display: flex;
-  gap: 10px;
+  gap: 12px;
   align-items: flex-start;
+  padding: 18px 20px;
+  border-radius: var(--radius-lg);
 }
 .steps__no {
   flex: 0 0 auto;
-  width: 22px;
-  height: 22px;
+  width: 26px;
+  height: 26px;
   display: grid;
   place-items: center;
   border-radius: 50%;
   background: var(--accent-soft);
   color: var(--accent-strong);
-  font-family: var(--mono);
-  font-size: calc(12px * var(--fs-scale));
-  font-weight: 600;
+  font-family: var(--font-display);
+  font-size: calc(13px * var(--fs-scale));
+  font-weight: 700;
 }
 .steps__title {
-  margin: 0 0 3px;
-  font-size: calc(14px * var(--fs-scale));
-  font-weight: 600;
+  margin: 0 0 4px;
+  font-size: calc(14.5px * var(--fs-scale));
+  font-weight: 700;
 }
 .steps__desc {
   margin: 0;
@@ -902,168 +1324,105 @@ onMounted(() => {
   color: var(--text-2);
 }
 
-/* ---------- 侧栏 ---------- */
-/* 侧栏两块是屏幕里的浮层（F 的 .howto）：走玻璃密档——两段里都有 --text-3 的小字，
-   标准玻璃托不住它。padding 学 mock 的 16/18/14。 */
-.side {
-  padding: 16px 18px 14px;
-  background: var(--glass-dense);
-  border: 1px solid var(--glass-border);
-  -webkit-backdrop-filter: var(--glass-blur);
-  backdrop-filter: var(--glass-blur);
-}
-.side__title {
+/* ---------- 异常提示与加载 ---------- */
+.home__note {
   display: flex;
-  gap: 6px;
-  align-items: center;
-  margin-bottom: 10px;
-  font-size: calc(13px * var(--fs-scale));
-  color: var(--text-2);
-}
-.side__steps {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  padding-left: 0;
-  margin: 0;
-  list-style: none;
-  counter-reset: step;
-}
-.side__steps li {
-  display: flex;
-  gap: 7px;
-  align-items: flex-start;
-  font-size: calc(13px * var(--fs-scale));
-  color: var(--text-2);
-}
-.side__steps .ic {
-  margin-top: 3px;
-  color: var(--ember-deep);
-}
-
-.side__list {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  padding: 0;
-  margin: 0;
-  list-style: none;
-}
-.side__row {
-  display: flex;
-  gap: 8px;
-  align-items: baseline;
-  width: 100%;
-  padding: 6px 8px;
-  text-align: left;
-  background: none;
-  border: 1px solid transparent;
-  border-radius: var(--radius-sm);
-  transition:
-    background var(--dur-fast) var(--ease),
-    border-color var(--dur-fast) var(--ease),
-    transform var(--dur-fast) var(--ease);
-}
-.side__row:hover {
-  background: color-mix(in srgb, var(--text) 8%, transparent);
-  transform: translateX(2px);
-}
-.side__row-title {
-  overflow: hidden;
-  font-size: calc(13px * var(--fs-scale));
-  font-weight: 600;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-/* ---------- 新建卡 ---------- */
-.newcard {
-  display: flex;
-  flex-direction: column;
   gap: 8px;
   align-items: center;
-  justify-content: center;
-  min-height: 168px;
-  color: var(--text-2);
-  background: transparent;
-  border: 2px dashed var(--hairline);
+  padding: 10px 14px;
+  color: var(--warn);
+  background: var(--warn-soft);
+  border: 1px solid var(--warn-border);
   border-radius: var(--radius);
-  transition:
-    color var(--dur) var(--ease),
-    border-color var(--dur) var(--ease),
-    background var(--dur) var(--ease);
-}
-.newcard:hover {
-  color: var(--accent-strong);
-  background: var(--surface);
-  border-color: var(--accent);
-}
-.newcard span {
-  font-size: calc(13px * var(--fs-scale));
-  font-weight: 600;
 }
 
-/* ---------- 页脚状态行 ---------- */
 .home__foot {
   display: flex;
-  gap: 7px;
+  flex-direction: column;
+  gap: 6px;
+  padding: 12px 16px;
+  border-color: var(--warn-border);
+}
+.home__foot-row {
+  display: flex;
+  gap: 8px;
   align-items: center;
-  padding: 10px 20px 18px;
-  margin-top: auto;
-  border-top: 1px solid var(--border-faint);
+}
+.home__foot-row .btn {
+  margin-left: auto;
 }
 .home__foot-hint {
-  margin: 2px 0 0;
+  margin: 3px 0 0;
   color: var(--text-3);
-}
-.home__foot-tech {
-  flex: 1 0 100%;
 }
 .home__foot-tech summary {
   width: fit-content;
-  color: var(--text-3);
   cursor: pointer;
   list-style: none;
 }
 .home__foot-tech summary::-webkit-details-marker {
   display: none;
 }
-.home__note {
-  display: flex;
-  gap: 8px;
-  align-items: center;
-  padding: 8px 10px;
-  color: var(--warn);
-  background: var(--warn-soft);
-  border: 1px solid var(--warn-border);
-  border-radius: var(--radius-sm);
-}
 
-/* 首屏骨架：门面一条 + 网格四张，位置和真卡一致，换成内容时不跳版。 */
 .home__loading {
   display: flex;
   flex-direction: column;
-  gap: 14px;
+  gap: 20px;
 }
 
-/* ---------- FAB ---------- */
+/* ---------- 指南弹层 ---------- */
+.guide {
+  padding: 6px 18px 20px;
+}
+.guide__list {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  padding: 0;
+  margin: 0;
+  list-style: none;
+}
+.guide__list li {
+  display: flex;
+  gap: 12px;
+  align-items: flex-start;
+}
+.guide__ic {
+  display: grid;
+  flex: 0 0 auto;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  color: var(--accent-strong);
+  background: var(--accent-soft);
+  border-radius: 50%;
+}
+.guide__list strong {
+  display: block;
+  margin-bottom: 2px;
+  font-size: calc(14px * var(--fs-scale));
+}
+.guide__list p {
+  margin: 0;
+  line-height: 1.55;
+}
+
+/* ---------- 手机端 FAB ---------- */
 .fab {
   position: fixed;
-  right: 22px;
-  /* 22px 的裸底距正好落进全面屏 Home 条的手势带——上滑返回桌面会先摸到它。 */
-  bottom: calc(22px + var(--sab));
+  right: 20px;
+  bottom: calc(20px + var(--sab));
   z-index: var(--z-bar);
   display: inline-flex;
   gap: 6px;
   align-items: center;
-  padding: 11px 18px;
+  padding: 11px 20px;
   color: var(--accent-ink);
-  font-weight: 700;
+  font-weight: 600;
   background: var(--accent);
   border: 0;
   border-radius: var(--radius-pill);
-  /* 果冻底影（跟 .btn--primary 同一颗糖）。 */
-  box-shadow: 0 4px 0 var(--accent-deep);
+  box-shadow: 0 8px 22px rgba(224, 40, 73, 0.34);
   transition:
     background var(--dur-fast) var(--ease),
     transform var(--dur-fast) var(--ease);
@@ -1072,51 +1431,65 @@ onMounted(() => {
   background: var(--accent-strong);
 }
 .fab:active {
-  box-shadow: 0 2px 0 var(--accent-deep);
-  transform: translateY(2px);
+  transform: scale(0.96);
 }
 
-/* 桌面右上角的栏里本来就有同一颗「新建行程」，再挂一枚常驻浮标只是把同一个动作说两遍，
-   还常年占着右下角。手机上顶栏挤，才需要它。 */
 @media (min-width: 861px) {
   .fab {
     display: none;
   }
 }
 
-@media (max-width: 1000px) {
-  .home__wrap {
-    grid-template-columns: minmax(0, 1fr);
-    padding: 16px 14px 20px;
-  }
+@media (max-width: 900px) {
   .welcome {
     grid-template-columns: minmax(0, 1fr);
+    padding: 24px 20px;
   }
   .welcome__art {
     display: none;
   }
   .steps {
     grid-template-columns: minmax(0, 1fr);
-    gap: 12px;
   }
 }
 
-/* ---------- 手机：390–860 此前是「缩小的桌面页」，这一档收进手指尺度 ---------- */
 @media (max-width: 860px) {
   .home__wrap {
-    padding: 12px 10px 20px;
+    gap: 16px;
+    padding: 16px 14px 80px;
   }
-  .home__foot {
-    padding: 10px 14px calc(18px + var(--sab));
+  .home__bar {
+    gap: 6px;
+  }
+  .hometabs__btn {
+    padding: 0 10px;
+    font-size: calc(13.5px * var(--fs-scale));
+  }
+  .home__joinbtn {
+    padding: 4px 8px;
+  }
+  .nextbar {
+    padding: 14px 16px;
+  }
+  .nextbar__acts {
+    width: 100%;
+  }
+  .nextbar__acts .btn {
+    flex: 1 1 auto;
+    justify-content: center;
   }
 }
 
-/* 窄屏顶栏放不下两个按钮，文字让给图标，FAB 已经是主入口了。 */
 @media (max-width: 620px) {
   .homebar {
     padding: var(--sat) 14px 0;
   }
-  .homebar__right .btn--primary {
+  .home--backdrop .home__bar {
+    padding: 0 6px 0 4px;
+  }
+  .homebar__create,
+  .homebar__uname,
+  .home__join-long {
     display: none;
   }
 }

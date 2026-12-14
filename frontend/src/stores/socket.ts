@@ -3,20 +3,30 @@ import { ref } from 'vue'
 
 import type { ClientFrame, OpSendFrame, PresenceSendFrame, ServerFrame } from '@/types/protocol'
 import { ClientMsg, PROTOCOL_VERSION, ServerMsg } from '@/types/protocol'
-import { colorForClient, useClientIdentity } from '@/composables/useClientIdentity'
+import {
+  colorForClient,
+  regenerateClientId,
+  useClientIdentity,
+} from '@/composables/useClientIdentity'
 import { useFeedbackStore } from '@/stores/feedback'
 import { useTripStore } from '@/stores/trip'
+import { safeUuid } from '@/utils/uuid'
 
 export type SocketStatus = 'idle' | 'connecting' | 'online' | 'reconnecting'
 
 const HEARTBEAT_MS = 25_000
 const MAX_QUEUE = 50
+const PONG_TIMEOUT_MS = 4_000
+const SILENT_PROBE_MS = 5_000
+
+interface QueuedOp {
+  seq: number
+  frame: OpSendFrame
+}
 
 /**
- * The WebSocket lifecycle: hello on open, heartbeat, reconnect with jittered backoff,
- * and routing of server frames into the trip store. All mutation *semantics* (optimistic
- * apply, echo filtering, rev guards) live in the trip store -- this module only moves
- * bytes and owns connection state.
+ * WebSocket 生命周期：握手 hello、心跳保活、抖动指数退避重连、有序离线队列与 seq 缺口检测。
+ * 所有领域状态语义（乐观更新、回声过滤、rev 守卫）保留在 trip store。
  */
 export const useSocketStore = defineStore('socket', () => {
   const status = ref<SocketStatus>('idle')
@@ -28,48 +38,91 @@ export const useSocketStore = defineStore('socket', () => {
   let ws: WebSocket | null = null
   let tripId = ''
   let attempt = 0
+  let welcomed = false
+  let lastSeq = 0
+  let lastServerFrameAt = 0
   let heartbeatTimer: ReturnType<typeof setInterval> | null = null
   let reconnectTimer: ReturnType<typeof setTimeout> | null = null
+  let pongTimer: ReturnType<typeof setTimeout> | null = null
   let closedByUs = false
+  let clientSeq = 0
 
-  /** Ops sent while offline. Server dedupes on op_id, so a flush after reconnect is
-   * safe even if some of these actually made it out before the socket died. */
-  const pendingQueue: OpSendFrame[] = []
-  /** 已经发出去、服务端还没认账的 op。限流拒回时只有拿得回这一帧，才谈得上重发。 */
-  const inFlight = new Map<string, OpSendFrame>()
-  // 服务端普通消息上限是 30 条/10 秒。一次倾巢而出的补发会把它撞穿：第 30 条之后全部
-  // 被拒，而那些帧已经出队、不会再发——用户看到的是「我改的没了，也没人说过为什么」。
+  /** 离线或握手前的待发队列，按单调 clientSeq 严守 FIFO。 */
+  const pendingQueue: QueuedOp[] = []
+  /** 已发出、服务端尚未回执确认的 op（断线重连或限流拒回时按序回灌队列）。 */
+  const inFlight = new Map<string, QueuedOp>()
+  // 服务端普通消息上限 30 条/10 秒：分片补发避免一次倾巢撞限流。
   const FLUSH_BURST = 25
   const FLUSH_PAUSE_MS = 10_500
   let flushTimer: ReturnType<typeof setTimeout> | null = null
 
+  // -- presence 节流状态 -----------------------------------------------------------------
+  let lastPresenceSent = 0
+  let presenceTimer: ReturnType<typeof setTimeout> | null = null
+  let latestPresence: PresenceSendFrame['data'] | null = null
+
+  function clearPresenceState() {
+    if (presenceTimer) {
+      clearTimeout(presenceTimer)
+      presenceTimer = null
+    }
+    latestPresence = null
+    lastPresenceSent = 0
+  }
+
+  function insertOrdered(entry: QueuedOp) {
+    let at = pendingQueue.length
+    while (at > 0 && pendingQueue[at - 1].seq > entry.seq) at -= 1
+    pendingQueue.splice(at, 0, entry)
+    enforceQueueCap()
+  }
+
+  function enforceQueueCap() {
+    while (pendingQueue.length > MAX_QUEUE) {
+      const dropped = pendingQueue.shift()
+      if (!dropped) break
+      useTripStore().dropPendingOp(dropped.frame.op_id)
+      useFeedbackStore().show({
+        kind: 'danger',
+        message: '离线改动超过缓存上限，最早一条未能保存',
+        hint: '请检查网络连接并确认行程内容。',
+      })
+    }
+  }
+
+  function requeueInFlight() {
+    if (!inFlight.size) return
+    const items = [...inFlight.values()].sort((a, b) => a.seq - b.seq)
+    inFlight.clear()
+    for (const item of items) insertOrdered(item)
+  }
+
   function connect(id: string) {
-    if (tripId === id && (ws && (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING))) {
+    if (
+      tripId === id &&
+      ws &&
+      (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING)
+    ) {
       return
     }
-    // 换房间：先把旧 ws 的 handler 逐个摘掉再关，否则它的 onclose 会在新连接已建好后
-    // 把 ws 置 null 并重新起一条重连链，旧房间的 op 也会一路写进当前这份 store。
     dropSocket(ws)
     ws = null
-    // 队列是「为那个房间没送出去的话」。换了房间它们就成了写给别人的指令：welcome 一落地
-    // flushQueue 会把 A 的 day_add / checklist_add / message_add / trip_update 原样发进 B，
-    // 而服务端按 conn.trip_id 落库——改的是 B 这一趟行程。旧房间的待发一律作废。
     if (tripId !== id) {
       pendingQueue.length = 0
       inFlight.clear()
-      // 挡回来还没被人接走的那句话同属旧房间：新行程的聊天框把它捞回来的话，
-      // 人以为自己在接着 A 说，发出去改的却是 B。
+      clearPresenceState()
+      lastSeq = 0
       useTripStore().chatBounced = null
     }
     tripId = id
+    welcomed = false
     closedByUs = false
     fatalError.value = null
     attempt = 0
     openSocket()
   }
 
-  /** 拆掉一条连接的全部钩子再关它。少了「先摘钩」这一步，它的 onclose 会在新连接已经
-   *  建好之后把 ws 置空、再起重连链——两条连接互相顶号，每一轮都重取快照抹用户的输入。 */
+  /** 拆掉一条连接的全部钩子再关它，防止旧连接的 onclose 干扰新连接。 */
   function dropSocket(sock: WebSocket | null) {
     if (!sock) return
     sock.onclose = null
@@ -90,6 +143,7 @@ export const useSocketStore = defineStore('socket', () => {
       ws = null
       dropSocket(stale)
     }
+    welcomed = false
     status.value = attempt === 0 ? 'connecting' : 'reconnecting'
 
     const proto = window.location.protocol === 'https:' ? 'wss' : 'ws'
@@ -97,6 +151,7 @@ export const useSocketStore = defineStore('socket', () => {
 
     ws.onopen = () => {
       const identity = useClientIdentity()
+      lastServerFrameAt = Date.now()
       send({
         v: PROTOCOL_VERSION,
         type: ClientMsg.HELLO,
@@ -106,78 +161,92 @@ export const useSocketStore = defineStore('socket', () => {
           color: colorForClient(identity.client_id),
         },
       })
-      heartbeatTimer = setInterval(() => send({ v: PROTOCOL_VERSION, type: ClientMsg.PING }), HEARTBEAT_MS)
+      heartbeatTimer = setInterval(
+        () => send({ v: PROTOCOL_VERSION, type: ClientMsg.PING }),
+        HEARTBEAT_MS,
+      )
     }
 
     ws.onmessage = (event: MessageEvent) => {
+      lastServerFrameAt = Date.now()
       let frame: ServerFrame
       try {
         frame = JSON.parse(event.data as string)
       } catch {
+        requestResync()
         return
       }
       handleFrame(frame)
     }
 
     ws.onclose = (event: CloseEvent) => {
-      // 只处理「我这一条」的关闭：钩子没摘干净的旧连接如果把 ws 置空，会把刚建好的那条
-      // 一起带走（心跳定时器也被它清掉），于是房间里的自己凭空消失。
       if (event.target !== ws) return
       teardownTimers()
       ws = null
+      welcomed = false
       if (closedByUs) {
         status.value = 'idle'
         return
       }
       if (event.code === 4404) {
-        // 重连一个不存在的房间只会一圈圈转下去：这一屏到此为止，交给整页兜底。
         closedByUs = true
         status.value = 'idle'
         tripGone()
         return
       }
+      // 4409：同浏览器复制标签页继承了相同 sessionStorage client_id 发生顶号。
+      // 换一枚全新 client_id 再重连，彻底消除两标签互踢死循环。
+      if (event.code === 4409) {
+        regenerateClientId()
+      }
+      // 断线时把尚未确认的 inFlight 按原序回灌队列，重连后依赖服务端 op_id 幂等去重补发。
+      requeueInFlight()
       scheduleReconnect()
     }
 
     ws.onerror = () => {
-      // onclose always follows onerror; backoff is scheduled there.
+      // onclose 紧随其后触发退避重连。
     }
   }
 
   function scheduleReconnect() {
     status.value = 'reconnecting'
     const base = Math.min(8000, 500 * 2 ** attempt)
-    // ±20% jitter so a room full of clients does not reconnect in lockstep and stampede.
     const delay = Math.round(base * (0.8 + Math.random() * 0.4))
     attempt += 1
     reconnectTimer = setTimeout(() => openSocket(), delay)
   }
 
-  /** Background tabs get their timers throttled to once a minute by Chrome, so the
-   * backoff loop alone can leave a hidden tab "重连中" long after the backend is back.
-   * The moment the user LOOKS at the tab (or the network returns), retry immediately. */
+  /** 切回前台或网络恢复时：断线即刻重连；看似 OPEN 但静默超过 5 秒时发 PING 探测半开死链。 */
   function reconnectSoon() {
     if (!tripId || closedByUs) return
-    // CONNECTING 也算「已经在连了」：visibilitychange 与 online 常常同一拍到达（手机回
-    // 前台正好网络恢复），只挡 OPEN 就会在同一拍里再造一条 socket。
-    if (ws && (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING)) return
+    if (ws && ws.readyState === WebSocket.CONNECTING) return
+    if (ws && ws.readyState === WebSocket.OPEN) {
+      if (Date.now() - lastServerFrameAt >= SILENT_PROBE_MS && !pongTimer) {
+        send({ v: PROTOCOL_VERSION, type: ClientMsg.PING })
+        pongTimer = setTimeout(() => {
+          pongTimer = null
+          if (!closedByUs && tripId) reconnectForce()
+        }, PONG_TIMEOUT_MS)
+      }
+      return
+    }
     teardownTimers()
     openSocket()
   }
 
-  /** 「行程不存在」：这一屏没有归宿了，重连也连不出一个房间来。 */
   function tripGone() {
     teardownTimers()
     const sock = ws
     ws = null
     dropSocket(sock)
+    welcomed = false
     fatalError.value = {
       message: '这份行程已经打不开了',
       hint: '它可能刚被同伴删掉，或链接里的行程编号不对。',
     }
   }
 
-  /** 回执上的「重试」：拆掉当前这条连接重来一次。reconnectSoon 在 OPEN 状态下原地不动，所以不复用它。 */
   function reconnectForce() {
     if (!tripId) return
     closedByUs = false
@@ -185,16 +254,20 @@ export const useSocketStore = defineStore('socket', () => {
     const sock = ws
     ws = null
     dropSocket(sock)
+    welcomed = false
+    requeueInFlight()
     attempt = 0
     openSocket()
   }
 
-  /**
-   * 服务端在连接里报的问题：过去它写进 `lastError` 就没人读，用户只看到屏幕悄悄不可信。
-   *
-   * 原始那句是协议层的自述（「请先发送 hello」一类），上屏只会成谜——它进控制台，
-   * 界面留一句人话和一次重来的机会。
-   */
+  function requestResync() {
+    if (ws && ws.readyState === WebSocket.OPEN && welcomed) {
+      send({ v: PROTOCOL_VERSION, type: ClientMsg.RESYNC, data: { last_seq: lastSeq } })
+    } else if (tripId && !closedByUs) {
+      reconnectForce()
+    }
+  }
+
   function reportServerError(message: string, hint: string) {
     if (message.includes('这份行程不存在')) {
       closedByUs = true
@@ -230,18 +303,27 @@ export const useSocketStore = defineStore('socket', () => {
       clearTimeout(reconnectTimer)
       reconnectTimer = null
     }
-    // 补发的下一片挂在定时器上：连接一断就停掉，等下一次 welcome 再接着发（队列还在）。
     if (flushTimer) {
       clearTimeout(flushTimer)
       flushTimer = null
+    }
+    if (pongTimer) {
+      clearTimeout(pongTimer)
+      pongTimer = null
     }
   }
 
   function disconnect() {
     closedByUs = true
+    welcomed = false
+    lastSeq = 0
     teardownTimers()
-    ws?.close()
+    clearPresenceState()
+    const sock = ws
     ws = null
+    dropSocket(sock)
+    pendingQueue.length = 0
+    inFlight.clear()
     status.value = 'idle'
   }
 
@@ -253,33 +335,32 @@ export const useSocketStore = defineStore('socket', () => {
     return false
   }
 
-  /** Send a mutation op. Returns the op_id (caller may key optimistic state by it).
-   * When offline the frame is queued and flushed after hello -- the server's op_id LRU
-   * makes double delivery harmless. */
+  /** 发送变更 op。握手未完、队列非空或限流冷却期间一律入队保严格 FIFO。 */
   function sendOp(op: string, data: Record<string, unknown>): string {
-    const op_id = crypto.randomUUID()
+    const op_id = safeUuid()
     const frame: OpSendFrame = { v: PROTOCOL_VERSION, type: ClientMsg.OP, op, op_id, data }
-    if (!send(frame)) {
-      pendingQueue.push(frame)
-      if (pendingQueue.length > MAX_QUEUE) pendingQueue.shift()
+    const entry: QueuedOp = { seq: ++clientSeq, frame }
+    const mustQueue = !welcomed || pendingQueue.length > 0 || flushTimer !== null
+    if (mustQueue || !send(frame)) {
+      pendingQueue.push(entry)
+      enforceQueueCap()
     } else {
-      inFlight.set(op_id, frame)
+      inFlight.set(op_id, entry)
     }
     return op_id
   }
 
-  /** 分片补发：一次最多 FLUSH_BURST 条，剩下的按限流窗口排下去，绝不一次性倾巢。 */
+  /** 分片补发：一次最多 FLUSH_BURST 条，剩下的按限流窗口排下去。 */
   function flushQueue() {
-    if (flushTimer) return
+    if (flushTimer || !welcomed) return
     const burst = pendingQueue.splice(0, FLUSH_BURST)
     for (let k = 0; k < burst.length; k += 1) {
-      const frame = burst[k]
-      if (!send(frame)) {
-        // 又断了：把没发出去的原样退回队首，不许凭空蒸发。
+      const entry = burst[k]
+      if (!send(entry.frame)) {
         pendingQueue.unshift(...burst.slice(k))
         break
       }
-      inFlight.set(frame.op_id, frame)
+      inFlight.set(entry.frame.op_id, entry)
     }
     if (pendingQueue.length) {
       flushTimer = setTimeout(() => {
@@ -289,15 +370,6 @@ export const useSocketStore = defineStore('socket', () => {
     }
   }
 
-  // -- presence ----------------------------------------------------------------------
-
-  let lastPresenceSent = 0
-  let presenceTimer: ReturnType<typeof setTimeout> | null = null
-  let latestPresence: PresenceSendFrame['data'] | null = null
-
-  /** Coalesced to one frame per 250 ms server-side; we pre-coalesce here so a burst of
-   * selection changes does not even reach the socket. `draggingDayId` tells the room
-   * someone is mid-drag so their lists can show a gentle hint. */
   function sendPresence(
     currentDayId: string | null,
     focusingPlaceId: string | null,
@@ -314,11 +386,13 @@ export const useSocketStore = defineStore('socket', () => {
     presenceTimer = setTimeout(() => {
       presenceTimer = null
       lastPresenceSent = Date.now()
-      if (latestPresence) send({ v: PROTOCOL_VERSION, type: ClientMsg.PRESENCE, data: latestPresence })
+      if (latestPresence && welcomed) {
+        send({ v: PROTOCOL_VERSION, type: ClientMsg.PRESENCE, data: latestPresence })
+      }
     }, wait)
   }
 
-  // -- inbound frames ------------------------------------------------------------------
+  // -- 入站帧处理 ------------------------------------------------------------------------
 
   function handleFrame(frame: ServerFrame) {
     const trip = useTripStore()
@@ -326,14 +400,15 @@ export const useSocketStore = defineStore('socket', () => {
     switch (frame.type) {
       case ServerMsg.WELCOME: {
         attempt = 0
+        welcomed = true
         status.value = 'online'
         lastError.value = null
         fatalError.value = null
+        const snap = frame.data.snapshot as { trip?: { seq?: number } } | undefined
+        lastSeq = Number(frame.seq ?? snap?.trip?.seq ?? 0)
         trip.applySnapshot(frame.data.snapshot as never)
         trip.clearPendingOps()
         flushQueue()
-        // 重连的 hello 只带名字与颜色，服务端会把在场的「哪天哪站」清空。不补这一发，
-        // 同伴地图上的头像就一路消失，直到本人再点一次别的东西才回来——而他什么都没做。
         if (latestPresence) {
           lastPresenceSent = Date.now()
           send({ v: PROTOCOL_VERSION, type: ClientMsg.PRESENCE, data: latestPresence })
@@ -341,20 +416,27 @@ export const useSocketStore = defineStore('socket', () => {
         break
       }
       case ServerMsg.OP: {
-        inFlight.delete(String(frame.op_id ?? ''))
+        const opId = String(frame.op_id ?? '')
+        inFlight.delete(opId)
+        const seq = Number(frame.seq ?? 0)
+        // 检测 seq 缺口（忽略进房首帧 timeline-join-*，它不推进 seq）：丢帧立刻补全量快照
+        const isJoinDryRun = opId.startsWith('timeline-join-')
+        if (!isJoinDryRun && seq > 0) {
+          if (lastSeq > 0 && seq > lastSeq + 1) {
+            requestResync()
+          }
+          if (seq > lastSeq) lastSeq = seq
+        }
         trip.applyRemoteOp(frame)
         break
       }
       case ServerMsg.OP_REJECT: {
         const op_id = String(frame.op_id ?? '')
         if (frame.reason === 'rate_limited') {
-          // 服务端只是嫌快，不是不认这笔改动：原样塞回队列，等窗口过去再说。
-          // 立刻 flushQueue() 会变成紧循环——被拒一帧就重发一帧，帧本身也在刷新服务端的
-          // 限流窗口，10 秒能把连接打成几千帧的忙等。等一个窗口再发。
           const queued = inFlight.get(op_id)
           inFlight.delete(op_id)
           if (queued) {
-            pendingQueue.unshift(queued)
+            insertOrdered(queued)
             if (!flushTimer) {
               flushTimer = setTimeout(() => {
                 flushTimer = null
@@ -381,8 +463,13 @@ export const useSocketStore = defineStore('socket', () => {
         reportServerError(String(frame.message ?? ''), String(frame.hint ?? ''))
         break
       }
-      case 'pong':
+      case 'pong': {
+        if (pongTimer) {
+          clearTimeout(pongTimer)
+          pongTimer = null
+        }
         break
+      }
       default:
         break
     }
@@ -396,8 +483,9 @@ export const useSocketStore = defineStore('socket', () => {
     disconnect,
     sendOp,
     sendPresence,
-    /** 乐观写被拒且无权威回数组时，重连重取快照把本地收敛回服务端真相——统一回滚出口。 */
-    resync: reconnectForce,
+    /** 乐观写被拒且无权威回数组时，重取快照把本地收敛回服务端真相——统一回滚出口。 */
+    resync: requestResync,
+    reconnectForce,
   }
 })
 

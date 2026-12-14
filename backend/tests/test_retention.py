@@ -50,7 +50,15 @@ async def seed_guest_trip(db: Database, *, title: str = "游客的行程") -> st
     return trip_id
 
 
-_CHILD_TABLES = ("days", "places", "participants", "stash", "checklist_items", "expenses", "messages")
+_CHILD_TABLES = (
+    "days",
+    "places",
+    "participants",
+    "stash",
+    "checklist_items",
+    "expenses",
+    "messages",
+)
 
 
 async def age_trip(db: Database, trip_id: str, days: float) -> None:

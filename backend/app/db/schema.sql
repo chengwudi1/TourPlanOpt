@@ -42,6 +42,7 @@ CREATE TABLE IF NOT EXISTS trips (
     -- 钱一律以「分」为整数存：浮点累加几十笔之后会出现 1999.9999999999998，而预算条
     -- 正是靠逐笔相加得出的。0 = 还没设预算（不是「预算为零」，UI 要能分清这两件事）。
     budget_cents  INTEGER NOT NULL DEFAULT 0,
+    created_by    TEXT,
     created_at    TEXT NOT NULL
 );
 

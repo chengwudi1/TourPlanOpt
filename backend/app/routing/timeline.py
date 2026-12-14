@@ -152,7 +152,7 @@ async def reschedule_days(
                 day=day,
                 ordered=ordered,
                 legs_min=legs_min,
-                day_start_min=day.start_min or day_start_min,
+                day_start_min=day.start_min if day.start_min is not None else day_start_min,
                 warnings=matrix.warnings,
                 exact=exact,
                 persist=persist,

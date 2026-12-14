@@ -79,29 +79,23 @@ onBeforeUnmount(() => {
 
 <style scoped>
 .gate {
-  /* 明确钉在视口上：原来 absolute + inset:0 靠「没有定位祖先」侥幸等同铺满文档，
-     键盘弹起时文档没缩，居中的输入框会落到键盘背后。 */
   position: fixed;
   z-index: var(--z-overlay);
   inset: 0;
   height: 100dvh;
   display: grid;
   place-items: center;
-  /* 雾从 --bg 调出来：原来那枚冷白 rgba(246,247,249) 既不属于亮色纸面也不属于深色，
-     两种主题下都是「糊了一层别家的玻璃」。 */
-  background: color-mix(in srgb, var(--bg) 78%, transparent);
-  backdrop-filter: blur(3px);
+  background: rgba(15, 17, 21, 0.36);
+  backdrop-filter: blur(4px);
 }
 
 .gate__box {
-  width: min(380px, calc(100vw - 40px));
-  padding: 26px;
-  /* 与 AppModal 的面板同一套重玻璃（mock 的 .dlg 就在 blur 清单里）：这扇门悬在
-     照片上，底下一动不动，dense 档 + blur 换来「一块磨砂玻璃浮在风景上」。 */
-  background: var(--glass-dense);
-  border: 1px solid var(--glass-border);
-  -webkit-backdrop-filter: var(--glass-blur);
-  backdrop-filter: var(--glass-blur);
+  width: min(400px, calc(100vw - 32px));
+  padding: 28px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-xl);
+  box-shadow: var(--shadow-modal);
 }
 
 .gate__title {

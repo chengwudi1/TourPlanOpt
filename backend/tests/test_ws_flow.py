@@ -404,7 +404,8 @@ def test_day_delete_empty_day_ok_and_non_empty_rejected(client):
 
         _add_place_rest(testclient, trip_id, day1, "外滩")
         ws.send_json(protocol.op_frame(protocol.Ops.DAY_DELETE, "op-del-2", {"day_id": day1}))
-        frame = ws.receive_json()
+        # REST 添加地点也会向房间广播 place_added / timeline_updated，按类型读到拒绝帧为止
+        frame = read_op(ws, "op_reject")
         assert frame["type"] == "op_reject"
         assert frame["reason"] == "day_not_empty"
 

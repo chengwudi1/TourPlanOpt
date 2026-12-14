@@ -129,6 +129,8 @@ export function useSpeechInput(target: Ref<string>, options: SpeechOptions = {})
   /** 按下话筒那一刻已有的文字。之后每帧都从它出发重写，绝不在"当前值"上叠。 */
   let base = ''
   let errorTimer: ReturnType<typeof setTimeout> | undefined
+  let sessionId = 0
+  let disposed = false
 
   const supported = computed(() =>
     mode.value === 'server' ? recorderAvailable() : recognizerClass() !== null,
@@ -260,20 +262,23 @@ export function useSpeechInput(target: Ref<string>, options: SpeechOptions = {})
 
   // -- 路 B：录一段音发给后端转写 ---------------------------------------------------------
 
-  async function startServer(tripId: string): Promise<void> {
+  async function startServer(tripId: string, sid: number): Promise<void> {
+    let obtained: MediaStream
     try {
-      stream = await navigator.mediaDevices.getUserMedia({ audio: true })
+      obtained = await navigator.mediaDevices.getUserMedia({ audio: true })
     } catch (err) {
+      if (disposed || sid !== sessionId) return
       showError(micErrorOf(err))
       listening.value = false
       releaseMic()
       return
     }
-    // 授权框挂着的这几秒里，用户可能已经关了面板，或者又点了一次话筒。
-    if (!listening.value) {
-      releaseMic()
+    // 授权期间若用户已停止、重开或卸载，立刻释放刚拿到的音轨防麦克风常亮泄漏
+    if (disposed || sid !== sessionId || !listening.value) {
+      obtained.getTracks().forEach((track) => track.stop())
       return
     }
+    stream = obtained
 
     const mime = mimeForRecording()
     chunks = []
@@ -288,19 +293,21 @@ export function useSpeechInput(target: Ref<string>, options: SpeechOptions = {})
     media.ondataavailable = (ev) => {
       if (ev.data.size) chunks.push(ev.data)
     }
-    media.onstop = () => void upload(tripId)
-    // timeslice 只是让大块分成几片收，别让最后一下一次性占内存。
+    media.onstop = () => void upload(tripId, sid)
     media.start(1000)
 
     const limit = Math.max(5, options.maxSeconds?.() ?? 90)
     capTimer = setTimeout(() => {
-      if (listening.value) stopRecording()
+      // 超时统一走 stop() 保证 listening 状态同步清零
+      if (listening.value && sid === sessionId) stop()
     }, limit * 1000)
   }
 
-  async function upload(tripId: string): Promise<void> {
+  async function upload(tripId: string, sid: number): Promise<void> {
+    listening.value = false
     const recorded = new Blob(chunks, { type: media?.mimeType || mimeForRecording() })
     teardown()
+    if (disposed || sid !== sessionId) return
     if (!recorded.size) {
       showError('no-speech')
       return
@@ -313,15 +320,19 @@ export function useSpeechInput(target: Ref<string>, options: SpeechOptions = {})
         method: 'POST',
         body: form,
       })
+      if (disposed || sid !== sessionId) return
       const heard = (reply?.text ?? '').trim()
       if (heard) commit(heard)
       else showError('no-speech')
     } catch (err) {
+      if (disposed || sid !== sessionId) return
       const e = err as ApiError
       showError('server', e?.message || '', e?.hint || '')
     } finally {
-      render()
-      busy.value = false
+      if (!disposed && sid === sessionId) {
+        render()
+        busy.value = false
+      }
     }
   }
 
@@ -341,7 +352,8 @@ export function useSpeechInput(target: Ref<string>, options: SpeechOptions = {})
   // -- 共用出口 -------------------------------------------------------------------------
 
   async function start(): Promise<void> {
-    if (listening.value || busy.value) return
+    if (listening.value || busy.value || disposed) return
+    const sid = ++sessionId
     base = target.value
     interim.value = ''
     showError('')
@@ -353,7 +365,7 @@ export function useSpeechInput(target: Ref<string>, options: SpeechOptions = {})
         return
       }
       listening.value = true
-      await startServer(tripId)
+      await startServer(tripId, sid)
       return
     }
     if (!recognizerClass()) {
@@ -379,6 +391,8 @@ export function useSpeechInput(target: Ref<string>, options: SpeechOptions = {})
 
   watch(interim, render)
   onBeforeUnmount(() => {
+    disposed = true
+    sessionId += 1
     try {
       rec?.abort()
     } catch {

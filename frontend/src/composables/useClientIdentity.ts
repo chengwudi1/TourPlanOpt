@@ -41,7 +41,7 @@ const memoryStore = new Map<string, string>()
 
 export function sessionGet(key: string): string | null {
   try {
-    return sessionStorage.getItem(key)
+    return sessionStorage.getItem(key) ?? memoryStore.get(key) ?? null
   } catch {
     return memoryStore.get(key) ?? null
   }
@@ -73,6 +73,13 @@ export function getClientId(): string {
   return id
 }
 
+/** 复制标签页（Duplicate Tab）会克隆 sessionStorage，服务端顶号 4409 时调用此方法换发独立 ID。 */
+export function regenerateClientId(): string {
+  const id = randomId()
+  sSet(ID_KEY, id)
+  return id
+}
+
 export function getClientName(): string {
   let name = sGet(NAME_KEY)
   if (!name) {
@@ -97,14 +104,30 @@ export function useClientIdentity(): ClientIdentity {
  *  canvas both need a real hex string. Those eight tokens are identity colours and
  *  are deliberately not overridden in the dark theme, so this cache cannot go stale. */
 const WARP_SLOTS = 8
+const FALLBACK_WARP = [
+  '#E11D48',
+  '#0D9488',
+  '#2563EB',
+  '#D97706',
+  '#7C3AED',
+  '#059669',
+  '#DB2777',
+  '#4F46E5',
+]
 let warpCache: string[] | null = null
 
 function warpPalette(): string[] {
   if (!warpCache) {
     const cs = getComputedStyle(document.documentElement)
-    warpCache = Array.from({ length: WARP_SLOTS }, (_, i) =>
+    const resolved = Array.from({ length: WARP_SLOTS }, (_, i) =>
       cs.getPropertyValue(`--warp-${i + 1}`).trim(),
     )
+    // CSS 尚未就绪时不要把空串永久写死进缓存
+    if (resolved.every(Boolean)) {
+      warpCache = resolved
+    } else {
+      return resolved.map((c, i) => c || FALLBACK_WARP[i])
+    }
   }
   return warpCache
 }

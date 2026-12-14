@@ -472,21 +472,30 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
 <style scoped>
 .apanel {
   position: fixed;
-  right: var(--s5);
-  bottom: 132px;
-  width: min(420px, calc(100vw - 32px));
+  top: calc(var(--header-total-h) + 12px);
+  right: 16px;
+  width: min(410px, calc(100vw - 32px));
+  max-height: calc(100dvh - var(--header-total-h) - 28px);
   z-index: calc(var(--z-sprite) + 1);
-  /* 浮在页面上的助手面板：重玻璃 + blur（浮层清单内）。珊瑚头保持实心——
-     它是这块面板的身份，和玻璃不是同一种料子。 */
-  background: var(--glass-dense);
-  border: 1px solid var(--glass-border);
-  border-radius: var(--radius-xl);
-  box-shadow: var(--shadow-pop);
-  -webkit-backdrop-filter: var(--glass-blur);
-  backdrop-filter: var(--glass-blur);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-modal);
   display: flex;
   flex-direction: column;
   overflow: hidden;
+  animation: apanel-enter 140ms var(--ease-out);
+}
+
+@keyframes apanel-enter {
+  from {
+    opacity: 0.92;
+    transform: translateY(-6px) scale(0.99);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
 }
 
 .apanel__hd {
@@ -624,7 +633,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
   padding: var(--s2) 4px var(--s3);
   border-radius: var(--radius);
   border: 1.5px solid var(--border);
-  background: var(--glass-dense);
+  background: var(--surface);
   color: var(--text-2);
   font-family: var(--font);
   cursor: pointer;
@@ -892,7 +901,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
   gap: var(--s2);
   padding: var(--s3) var(--s4);
   border-top: 1px solid var(--border);
-  background: color-mix(in srgb, var(--text) 4%, transparent);
+  background: var(--surface-2);
 }
 
 .apanel__in input {
@@ -900,9 +909,8 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
   min-width: 0;
   padding: 10px var(--s3);
   border-radius: var(--radius-pill);
-  border: 1px solid var(--glass-border);
-  background: var(--glass);
-  box-shadow: var(--edge);
+  border: 1px solid var(--border);
+  background: var(--surface);
   font: inherit;
   font-size: var(--t-meta);
   color: var(--text);
@@ -910,6 +918,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
 
 .apanel__in input:focus {
   outline: none;
+  border-color: var(--accent);
   box-shadow: 0 0 0 3px var(--accent-soft);
 }
 
@@ -926,9 +935,8 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
   border-radius: 50%;
   display: grid;
   place-items: center;
-  border: 1px solid var(--glass-border);
-  background: var(--glass);
-  box-shadow: var(--edge);
+  border: 1px solid var(--border);
+  background: var(--surface);
   color: var(--text-2);
   cursor: pointer;
   transition: color var(--dur-fast), border-color var(--dur-fast);
@@ -986,6 +994,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
    dvh 的日志高度收缩。 */
 @media (max-width: 860px) {
   .apanel {
+    top: auto;
     right: var(--s3);
     left: var(--s3);
     bottom: calc(var(--dock-total-h) + var(--s3));

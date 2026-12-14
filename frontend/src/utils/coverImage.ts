@@ -21,11 +21,18 @@ function alreadySmallEnough(file: Blob, width: number, height: number): boolean 
   )
 }
 
-async function decode(file: Blob): Promise<{ width: number; height: number; draw: () => CanvasImageSource } | null> {
+async function decode(
+  file: Blob,
+): Promise<{ width: number; height: number; draw: () => CanvasImageSource; close?: () => void } | null> {
   if (typeof createImageBitmap === 'function') {
     try {
       const bitmap = await createImageBitmap(file)
-      return { width: bitmap.width, height: bitmap.height, draw: () => bitmap }
+      return {
+        width: bitmap.width,
+        height: bitmap.height,
+        draw: () => bitmap,
+        close: () => bitmap.close(),
+      }
     } catch {
       return null
     }
@@ -48,20 +55,25 @@ async function decode(file: Blob): Promise<{ width: number; height: number; draw
 export async function shrinkToCover(file: Blob): Promise<Blob> {
   const source = await decode(file)
   if (!source) return file
-  const { width, height } = source
-  if (alreadySmallEnough(file, width, height)) return file
+  try {
+    const { width, height } = source
+    if (alreadySmallEnough(file, width, height)) return file
 
-  const scale = Math.min(1, COVER_MAX_EDGE / Math.max(width, height))
-  const canvas = document.createElement('canvas')
-  canvas.width = Math.max(1, Math.round(width * scale))
-  canvas.height = Math.max(1, Math.round(height * scale))
-  const ctx = canvas.getContext('2d')
-  if (!ctx) return file
-  ctx.fillStyle = '#fff'
-  ctx.fillRect(0, 0, canvas.width, canvas.height)
-  ctx.drawImage(source.draw(), 0, 0, canvas.width, canvas.height)
-  const blob = await new Promise<Blob | null>((resolve) =>
-    canvas.toBlob((b) => resolve(b), 'image/jpeg', COVER_QUALITY),
-  )
-  return blob ?? file
+    const scale = Math.min(1, COVER_MAX_EDGE / Math.max(width, height))
+    const canvas = document.createElement('canvas')
+    canvas.width = Math.max(1, Math.round(width * scale))
+    canvas.height = Math.max(1, Math.round(height * scale))
+    const ctx = canvas.getContext('2d')
+    if (!ctx) return file
+    ctx.fillStyle = '#fff'
+    ctx.fillRect(0, 0, canvas.width, canvas.height)
+    ctx.drawImage(source.draw(), 0, 0, canvas.width, canvas.height)
+    const blob = await new Promise<Blob | null>((resolve) =>
+      canvas.toBlob((b) => resolve(b), 'image/jpeg', COVER_QUALITY),
+    )
+    return blob ?? file
+  } finally {
+    // 显式回收 ImageBitmap 纹理，防止多次换图造成 GPU 显存泄漏
+    source.close?.()
+  }
 }

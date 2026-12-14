@@ -19,7 +19,7 @@ const BASE = new URL('./', self.location).pathname
 // v3：整站搬进 /tourplanopt/ 前缀，SHELL 与资源判断都跟着换了。
 // v2 那份缓存的键是根路径（'/'、'/assets/…'），留着就是「旧壳顶着新站」的事故现场，
 // activate 里按名字删掉。
-const CACHE = 'tourplanopt-v3'
+const CACHE = 'tourplanopt-v7'
 const SHELL = [
   BASE,
   `${BASE}index.html`,
@@ -66,15 +66,23 @@ self.addEventListener('fetch', (event) => {
     return
   }
 
-  // 带哈希的静态资源：cache-first。
-  if (url.pathname.startsWith(`${BASE}assets/`)) {
+  // 带哈希的静态资源与不可变封面/背景图片：cache-first，二次访问零延迟。
+  if (
+    url.pathname.startsWith(`${BASE}assets/`) ||
+    url.pathname.startsWith(`${BASE}bg/`) ||
+    url.pathname.startsWith(`${BASE}covers/`) ||
+    url.pathname.startsWith('/covers/') ||
+    url.pathname.startsWith('/uploads/')
+  ) {
     event.respondWith(
       caches.match(request).then(
         (hit) =>
           hit ||
           fetch(request).then((response) => {
-            const copy = response.clone()
-            caches.open(CACHE).then((cache) => cache.put(request, copy))
+            if (response.ok) {
+              const copy = response.clone()
+              caches.open(CACHE).then((cache) => cache.put(request, copy))
+            }
             return response
           }),
       ),

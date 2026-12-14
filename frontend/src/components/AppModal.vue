@@ -214,8 +214,7 @@ defineExpose({ close: requestClose })
   animation: modal-fade var(--dur) var(--ease-out);
 }
 
-/* 弹层＝屏幕中央最大的一块玻璃（F 的 .dlg）：白线勾边 + 16px 模糊，头/脚不铺底色——
-   各接一条实底会把它切回三块拼板。文字里会出现 --text-3 小字，所以走 dense 档。 */
+/* 弹层：纯白高质感模态卡片，不挂无意义的 backdrop-filter，保证手机端下滑跟手零掉帧。 */
 .modal__panel {
   position: relative;
   display: flex;
@@ -225,11 +224,9 @@ defineExpose({ close: requestClose })
   max-height: calc(100vh - 40px);
   padding: 0;
   overflow: hidden;
-  background: var(--glass-dense);
-  border: 1px solid var(--glass-border);
-  border-radius: var(--radius);
-  -webkit-backdrop-filter: var(--glass-blur);
-  backdrop-filter: var(--glass-blur);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
   box-shadow: var(--shadow-modal);
   /* 基础 transform 常驻，下滑改的只是 --drag-y；松手回位要有弹性，所以留一条过渡。 */
   transform: translateY(var(--drag-y, 0px));
@@ -308,8 +305,8 @@ defineExpose({ close: requestClose })
 
 @keyframes modal-pop {
   from {
-    opacity: 0;
-    transform: translateY(8px) scale(0.97);
+    opacity: 0.9;
+    transform: translateY(8px) scale(0.98);
   }
 }
 

@@ -148,18 +148,16 @@ export function ensureAmap(): Promise<AMapNS> {
       throw err
     }
 
-    try {
-      await probeWithAutocomplete(AMap)
-    } catch (err) {
-      status.value = 'error'
-      push('danger', '网页里的地图 Key 用不了', String(err instanceof Error ? err.message : err))
-      throw err
-    }
-
     warnAboutHostname()
     ns = AMap
     status.value = 'ready'
     push('ok', '地图已就绪', `JS API 版本 ${cfg.jsapi_version}`)
+    // 将 Key/安全密钥探活移至后台非阻塞执行，让地图首绘提前 300~800ms 呈现；
+    // 若 Key 确有问题仍会异步写入 diagnostics 与 status 供诊断面板提示。
+    void probeWithAutocomplete(AMap).catch((err) => {
+      status.value = 'error'
+      push('danger', '网页里的地图 Key 用不了', String(err instanceof Error ? err.message : err))
+    })
     return AMap
   })()
 

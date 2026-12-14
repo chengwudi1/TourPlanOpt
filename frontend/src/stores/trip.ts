@@ -1,5 +1,5 @@
 import { acceptHMRUpdate, defineStore } from 'pinia'
-import { computed, ref } from 'vue'
+import { computed, ref, shallowRef } from 'vue'
 
 import type {
   ChecklistItem,
@@ -23,8 +23,12 @@ import { colorForClient, getClientId, useClientIdentity } from '@/composables/us
 import { apiFetch, postJson } from '@/utils/api'
 import { builtinCoverFor } from '@/utils/builtinCovers'
 import { formatMoney } from '@/utils/money'
+import { safeUuid } from '@/utils/uuid'
+import { useAssistantStore } from '@/stores/assistant'
 import { useSocketStore } from '@/stores/socket'
 import { useFeedbackStore } from '@/stores/feedback'
+
+const EMPTY_PLACES: Place[] = []
 
 type PendingOp =
   | { kind: 'place_add'; tempId: string; restore?: PlaceRestore; cancelled?: boolean }
@@ -74,50 +78,38 @@ export interface PlaceRestore {
   endAnchor: boolean
 }
 
-/** 删除地点前拍下的快照：够把这一行原样放回原位。 */
+/** 删除地点前拍下的快照：够把这一行原样放回原位，带 tripId 防跨行程误还原。 */
 export interface DeletedPlace {
-  /** 整行原样留着——撤销一条「刚加完还没落地」的行时要把乐观行放回去。 */
+  tripId: string
   row: Place
-  /** 删的那一刻这一行还没有服务端身份（PLACE_ADD 的回执还在路上）。 */
   wasTemp: boolean
 }
 
-/**
- * 撤销一次清单删除时要补的第二笔（同 PlaceRestore：新行只认服务端给的 id）。
- *
- * `text` 用来在回执的 items 里认回那一行——服务端按文本去重，回执可能根本没有新增行。
- */
 export interface ChecklistRestore {
-  /** 这一条自己的临时 id：回执期间它又被删了一次的话，就不再恢复。 */
   tempId: string
   text: string
-  /** 删掉时已勾上的，放回去不该变回没备。 */
   done: boolean
-  /** 原本排在第几位：新行默认长在末尾，撤销要回到原位。 */
   insertAt: number
 }
 
-/** 删除清单项前拍下的快照（与 DeletedPlace 一个套路）。 */
+/** 删除清单项前拍下的快照。 */
 export interface DeletedChecklist {
+  tripId: string
   row: ChecklistItem
   wasTemp: boolean
-  /** 删的那一刻它显示在第几位：撤销要回到原位，而不是长在末尾。 */
   insertAt: number
 }
 
 /** 删除一笔开销前拍下的快照。 */
 export interface DeletedExpense {
+  tripId: string
   row: Expense
   wasTemp: boolean
 }
 
-/**
- * 撤回一句留言前拍下的快照。
- *
- * `wasTemp` 在聊天里的含义与别处不同：那句可能还没落地（回声在路上），这时撤销不该去
- * 请求服务端删一个不存在的 id，而是把那一笔在路上的发送直接取消。
- */
+/** 撤回一句留言前拍下的快照。 */
 export interface DeletedMessage {
+  tripId: string
   row: Message
   wasTemp: boolean
 }
@@ -202,32 +194,67 @@ export const useTripStore = defineStore('trip', () => {
   const optimizing = ref(false)
   const optimizeResult = ref<OptimizeResult | null>(null)
 
-  /**
-   * day_id -> the server's schedule for that day. Populated by `timeline_updated` frames,
-   * which follow every op that moves or re-times a place, and by optimize results. The
-   * place rows inside are already in `places` (higher rev, since persist_schedule bumps
-   * it); this map exists for the day-level numbers the rows cannot express.
-   */
-  const timelines = ref<Record<string, DayTimeline>>({})
+  /** day_id -> 天级排程摘要（end_min/travel_min/warnings/exact），shallowRef 避免深层代理开销。 */
+  const timelines = shallowRef<Record<string, DayTimeline>>({})
 
-  /** op_id -> optimistic bookkeeping (which temp rows a write created). */
+  /** op_id -> 乐观写台账。 */
   const pendingOps = new Map<string, PendingOp>()
 
-  const currentDay = computed(
-    () => days.value.find((d) => d.id === currentDayId.value) ?? null,
+  // -- 归一化 O(1) 索引：消除列表渲染与在场计算里的 O(N*M) 线性扫描 ----------------------
+  const dayById = computed(() => {
+    const map = new Map<string, Day>()
+    for (const d of days.value) map.set(d.id, d)
+    return map
+  })
+
+  const placeById = computed(() => {
+    const map = new Map<string, Place>()
+    for (const p of places.value) map.set(p.id, p)
+    return map
+  })
+
+  const placesByDay = computed(() => {
+    const map = new Map<string, Place[]>()
+    for (const p of places.value) {
+      let list = map.get(p.day_id)
+      if (!list) {
+        list = []
+        map.set(p.day_id, list)
+      }
+      list.push(p)
+    }
+    for (const list of map.values()) {
+      list.sort((a, b) => a.sort_index - b.sort_index)
+    }
+    return map
+  })
+
+  const participantById = computed(() => {
+    const map = new Map<string, Participant>()
+    for (const p of participants.value) map.set(p.client_id, p)
+    return map
+  })
+
+  const participantByName = computed(() => {
+    const map = new Map<string, Participant>()
+    for (const p of participants.value) map.set(p.name, p)
+    return map
+  })
+
+  const currentDay = computed(() =>
+    currentDayId.value ? (dayById.value.get(currentDayId.value) ?? null) : null,
   )
 
-  /** 当前天已安排的地点。 */
+  /** 当前天已安排的地点（复用归一化索引，零重复过滤与排序）。 */
   const currentPlaces = computed(() =>
-    places.value
-      .filter((p) => p.day_id === currentDayId.value)
-      .slice()
-      .sort((a, b) => a.sort_index - b.sort_index),
+    currentDayId.value ? (placesByDay.value.get(currentDayId.value) ?? EMPTY_PLACES) : EMPTY_PLACES,
   )
 
-  const selectedPlace = computed(
-    () => currentPlaces.value.find((p) => p.id === selectedPlaceId.value) ?? null,
-  )
+  const selectedPlace = computed(() => {
+    if (!selectedPlaceId.value) return null
+    const hit = placeById.value.get(selectedPlaceId.value)
+    return hit && hit.day_id === currentDayId.value ? hit : null
+  })
 
   /** 当天的排程结果（结束时刻、全程交通、警告）。只在收到过 timeline 帧后有值。 */
   const currentTimeline = computed(
@@ -278,7 +305,11 @@ export const useTripStore = defineStore('trip', () => {
    * 评论配图，苏州那一趟的海报头因此显示了一张酒店客房。内置海报是打包进前端的静态资产，
    * 按 `trip_id` 稳定散列挑一张——同趟永远同一张，协同两端不需要协商也不会漂。
    */
-  const coverPhoto = computed(() => trip.value?.cover_url || builtinCoverFor(trip.value?.id ?? ''))
+  const coverPhoto = computed(
+    () =>
+      trip.value?.cover_url ||
+      builtinCoverFor(trip.value?.id ?? '', trip.value?.city ?? '', trip.value?.title ?? ''),
+  )
   /** 出的是哪一档。票券与封面面板都要据此决定给「换封面」还是「恢复默认封面」，
    *  而 CSS 类名不算一个能读到的事实。 */
   const coverSource = computed<CoverSource>(() => (trip.value?.cover_url ? 'custom' : 'builtin'))
@@ -291,6 +322,20 @@ export const useTripStore = defineStore('trip', () => {
   }
 
   function applySnapshot(snap: Snapshot) {
+    const sameTrip = trip.value?.id === snap.trip.id
+    // 进页时 HTTP GET 与 WS welcome 常几乎同时返回同一 seq 的完全一致快照：
+    // 若无本地乐观写且版本完全一致，只同步 presence/participants，避免二次引爆整页 VDOM 重绘。
+    if (
+      sameTrip &&
+      trip.value?.seq === snap.trip.seq &&
+      pendingOps.size === 0 &&
+      days.value.length === snap.days.length &&
+      places.value.length === snap.places.length
+    ) {
+      participants.value = snap.participants
+      presence.value = snap.presence ?? []
+      return
+    }
     trip.value = snap.trip
     days.value = snap.days
     places.value = snap.places
@@ -300,33 +345,38 @@ export const useTripStore = defineStore('trip', () => {
     checklist.value = snap.checklist ?? []
     expenses.value = snap.expenses ?? []
     messages.value = snap.messages ?? []
-    // 游标只在「换了一份行程」时重新读盘：同一次会话里的 resync 不能把它倒回去，
-    // 否则同伴刚补的那几句会在你眼皮底下重新亮成未读。
     if (snap.trip.id !== chatCursorTrip) {
       chatCursorTrip = snap.trip.id
       readPos.value = readPosOf(snap.trip.id)
     }
-    // 台账只记这一页亲眼看到的广播：换行程与重连都会重新 welcome，
-    // 留着上一段行程的 seq 等于把别处的改动报成本页刚发生的。
     opLog.value = []
-    // 游标跟着日志一起清零：留着一个对着空日志的旧 seq 会让重连后的第一条改动
-    // 永远算不出「未读」——「有没有新东西」的基线就是这个空。
     opSeenSeq.value = 0
     const alive = new Set(snap.days.map((d) => d.id))
     timelines.value = Object.fromEntries(
       Object.entries(timelines.value).filter(([dayId]) => alive.has(dayId)),
     )
-    if (!currentDayId.value || !snap.days.some((d) => d.id === currentDayId.value)) {
+    if (!currentDayId.value || !alive.has(currentDayId.value)) {
       currentDayId.value = snap.days[0]?.id ?? null
+    }
+    if (selectedPlaceId.value && !snap.places.some((p) => p.id === selectedPlaceId.value)) {
+      selectedPlaceId.value = null
     }
   }
 
-  // 后发先至：快速切换行程时，旧行程的响应可能晚到，把 A 的快照整份写进共享 store——
-  // 屏幕上却已经是 B。只让最新一次 load 落地；旧请求照旧抛错给调用方，但不许碰 store。
   let loadSeq = 0
 
   async function load(tripId: string) {
     const seq = ++loadSeq
+    // 切换不同行程时立刻清理上一份行程的残留上下文，防止旧助手建议/撤销条串入新行程
+    if (trip.value && trip.value.id !== tripId) {
+      useAssistantStore().reset()
+      useFeedbackStore().clearUndo()
+      optimizeResult.value = null
+      opError.value = null
+      chatBounced.value = null
+      chatSummary = null
+      pendingOps.clear()
+    }
     loading.value = true
     loadError.value = null
     try {
@@ -342,22 +392,20 @@ export const useTripStore = defineStore('trip', () => {
     }
   }
 
-  /**
-   * Announce this tab as a participant. Fire-and-forget: an offline backend must not
-   * block the trip from rendering, and the hello frame supersedes the REST registration.
-   */
   async function registerSelf() {
-    if (!trip.value) return
+    const originTripId = trip.value?.id
+    if (!originTripId) return
     const identity = useClientIdentity()
     try {
       const me = await apiFetch<Participant>(
-        `/api/trips/${trip.value.id}/participants`,
+        `/api/trips/${originTripId}/participants`,
         postJson({
           client_id: identity.client_id,
           name: identity.name,
           color: colorForClient(identity.client_id),
         }),
       )
+      if (trip.value?.id !== originTripId) return
       upsertParticipant(me)
     } catch {
       // Presence stays empty until the WebSocket takes over; not worth a banner.
@@ -383,7 +431,7 @@ export const useTripStore = defineStore('trip', () => {
     const dayId = forDayId || currentDayId.value
     if (!dayId || !trip.value) return null
 
-    const tempId = `tmp-${crypto.randomUUID()}`
+    const tempId = `tmp-${safeUuid()}`
     const maxIndex = places.value.reduce(
       (max, p) => (p.day_id === dayId ? Math.max(max, p.sort_index) : max),
       -1,
@@ -432,39 +480,32 @@ export const useTripStore = defineStore('trip', () => {
   /** Field-level edit: apply locally now, let the server echo confirm. LWW means the
    * last patch wins per field; different fields on the same card never clobber. */
   function updatePlace(placeId: string, patch: Partial<Place>) {
-    const place = places.value.find((p) => p.id === placeId)
+    const place = placeById.value.get(placeId)
     if (!place) return
     const allowed: (keyof Place)[] = ['name', 'address', 'duration_min', 'start_min', 'note', 'status']
     for (const [key, value] of Object.entries(patch)) {
       if (allowed.includes(key as keyof Place)) {
-        ;(place as Record<string, unknown>)[key] = value
+        ;(place as unknown as Record<string, unknown>)[key] = value
       }
     }
-    // rev is NOT bumped locally: the server is its only authority. A local bump would
-    // collide with the server's rev for this very op, and the echo (which may carry
-    // server-side side effects like the time->lock pin) would then be dropped by the
-    // rev guard. Echo rev+1 > local rev applies cleanly.
-    //
-    // 「设置即锁定」必须在本地一起镜像：服务端收到 start_min 会连带写 user_start_min 与
-    // locked。少了这一步，一张卡会同时给出三个答案——轨道读 user_start_min、开关读
-    // locked、读数条读 start_min，于是「解锁之后轨道还停在旧时刻」这类自相矛盾。
     if ('start_min' in patch) {
       const pinned = patch.start_min ?? null
       place.user_start_min = pinned
       place.locked = pinned !== null
     }
+    // 尚未落地的临时行不向服务端发不存在的 tmp-* id（避免误报 place_not_found）
+    if (placeId.startsWith('tmp-')) return
     const opId = useSocketStore().sendOp(Ops.PLACE_UPDATE, { place_id: placeId, patch })
     pendingOps.set(opId, { kind: 'mutate' })
   }
 
   /** Pin a place: locked rows are anchors the optimizer routes around. */
   function setPlaceLocked(placeId: string, locked: boolean) {
-    const place = places.value.find((p) => p.id === placeId)
+    const place = placeById.value.get(placeId)
     if (!place) return
     place.locked = locked
-    // 解锁的同一笔里服务端会清掉 user_start_min（钉住可以只钉位置，放开则时刻一并交回
-    // 排程），所以这里必须跟着清，否则轨道会留着一个已经不存在的钉法。
     if (!locked) place.user_start_min = null
+    if (placeId.startsWith('tmp-')) return
     const opId = useSocketStore().sendOp(Ops.PLACE_LOCK, { place_id: placeId, locked })
     pendingOps.set(opId, { kind: 'mutate' })
   }
@@ -501,7 +542,7 @@ export const useTripStore = defineStore('trip', () => {
       const opId = useSocketStore().sendOp(Ops.PLACE_DELETE, { place_id: placeId })
       pendingOps.set(opId, { kind: 'deleted', name: row.name })
     }
-    return { row, wasTemp }
+    return { tripId: trip.value?.id ?? '', row, wasTemp }
   }
 
   /** 给还在等回执的那笔新增立墓碑；找不到（早落地了）就不立。 */
@@ -570,12 +611,13 @@ export const useTripStore = defineStore('trip', () => {
    * 否则重新加一遍——内容、所在天、在原天里的位次都按快照复原，时刻与状态等第二笔补发。
    */
   function restorePlace(snap: DeletedPlace) {
+    if (snap.tripId && trip.value?.id !== snap.tripId) return
     const row = snap.row
     if (snap.wasTemp && erasePendingAddTombstone(row.id)) {
       places.value = [...places.value, row]
       return
     }
-    const day = days.value.find((d) => d.id === row.day_id)
+    const day = dayById.value.get(row.day_id)
     if (!day) {
       // 撤销窗口里那一天被删了：与其插一个服务端不认的行，不如说清楚为什么放不回去。
       useFeedbackStore().show({
@@ -643,47 +685,40 @@ export const useTripStore = defineStore('trip', () => {
 
   function updateTripFields(patch: Partial<Trip>) {
     if (trip.value) Object.assign(trip.value, patch)
-    useSocketStore().sendOp(Ops.TRIP_UPDATE, { patch })
+    const opId = useSocketStore().sendOp(Ops.TRIP_UPDATE, { patch })
+    pendingOps.set(opId, { kind: 'mutate' })
   }
 
-  /**
-   * 上传本机封面。走 REST 而不是 op：文件落盘与写 `cover_url` 必须在同一次请求里完成，
-   * 拆成「先传拿 URL、再发 op」会留下一个没人负责回收的半截状态（决策 6）。
-   *
-   * 成功后端点会朝房间广播 `trip_updated`，本页也会收到那条回声；这里仍就地合并，是为了
-   * socket 恰好没连上时海报不会停在旧图——回声写的是同一个值，不存在谁盖谁。
-   */
   async function uploadCover(file: Blob): Promise<string> {
     const tripId = trip.value?.id
     if (!tripId) return ''
     const body = new FormData()
     body.append('file', file)
     const saved = await apiFetch<Trip>(`/api/trips/${tripId}/cover`, { method: 'POST', body })
-    if (trip.value) trip.value.cover_url = saved.cover_url
+    if (trip.value?.id === tripId) trip.value.cover_url = saved.cover_url
     return saved.cover_url
   }
 
-  /** Append a new day to the trip. `title`/`date` are optional; the server appends after
-   * the last day and works out the date when none is given. */
   function addDay(title = '', date?: string | null) {
     useSocketStore().sendOp(Ops.DAY_ADD, { title, date: date ?? null })
   }
 
-  /** 删除一个空的天（服务端拒绝有内容的天与最后一天）。 */
   function deleteDay(dayId: string) {
     useSocketStore().sendOp(Ops.DAY_DELETE, { day_id: dayId })
   }
 
-  /** 设为起点：优化器把这一天从这个地点出发。传空即清除锚点（NULL，不是空串）。 */
+  /** 设为起点：拦截未落地 tmp-* 避免写入脏锚点。 */
   function setStartPlace(dayId: string, placeId: string | null) {
+    if (placeId?.startsWith('tmp-')) return
     useSocketStore().sendOp(Ops.DAY_UPDATE, {
       day_id: dayId,
       patch: { start_place_id: placeId || null },
     })
   }
 
-  /** 设为终点：优化器把这一天收在这个地点，排程给出「几点到」。 */
+  /** 设为终点：拦截未落地 tmp-* 避免写入脏锚点。 */
   function setEndPlace(dayId: string, placeId: string | null) {
+    if (placeId?.startsWith('tmp-')) return
     useSocketStore().sendOp(Ops.DAY_UPDATE, {
       day_id: dayId,
       patch: { end_place_id: placeId || null },
@@ -717,7 +752,8 @@ export const useTripStore = defineStore('trip', () => {
 
   function stashRemove(id: string) {
     stash.value = stash.value.filter((s) => s.id !== id)
-    useSocketStore().sendOp(Ops.STASH_REMOVE, { id })
+    const opId = useSocketStore().sendOp(Ops.STASH_REMOVE, { id })
+    pendingOps.set(opId, { kind: 'mutate' })
   }
 
   /** 把清单里的一条安排进当前天：加为地点 + 移出清单，两个 op 各自回广播。 */
@@ -773,7 +809,14 @@ export const useTripStore = defineStore('trip', () => {
   function checklistAdd(texts: string[], restoreFor?: Omit<ChecklistRestore, 'tempId'>) {
     if (!trip.value) return
     const tripId = trip.value.id
-    const clean = texts.map((t) => t.trim().slice(0, 120)).filter(Boolean)
+    const seen = new Set(checklist.value.map((i) => i.text))
+    const clean: string[] = []
+    for (const raw of texts) {
+      const t = raw.trim().slice(0, 120)
+      if (!t || seen.has(t)) continue
+      seen.add(t)
+      clean.push(t)
+    }
     if (!clean.length) return
     const me = useClientIdentity()
     const maxIndex = checklist.value.reduce((max, i) => Math.max(max, i.sort_index), -1)
@@ -781,7 +824,7 @@ export const useTripStore = defineStore('trip', () => {
     const tempIds: string[] = []
     let restore: ChecklistRestore | undefined
     for (const [offset, text] of clean.entries()) {
-      const tempId = `tmp-${crypto.randomUUID()}`
+      const tempId = `tmp-${safeUuid()}`
       tempIds.push(tempId)
       if (restoreFor && clean.length === 1) restore = { ...restoreFor, tempId }
       checklist.value.push({
@@ -797,7 +840,6 @@ export const useTripStore = defineStore('trip', () => {
       })
     }
     const opId = useSocketStore().sendOp(Ops.CHECKLIST_ADD, { texts: clean, added_by: me.name })
-    // 回执只带服务端新行，认不回临时 id：文本是两边唯一的共同键。
     pendingOps.set(opId, { kind: 'checklist_add', tempIds, texts: clean, restore })
   }
 
@@ -806,13 +848,18 @@ export const useTripStore = defineStore('trip', () => {
     const item = checklist.value.find((i) => i.id === id)
     if (!item || !Object.keys(patch).length) return
     Object.assign(item, patch)
-    // 本地不动 rev：与服务端撞号会被 echo 的 rev 守卫丢掉（同 updatePlace）。
-    useSocketStore().sendOp(Ops.CHECKLIST_UPDATE, { id, patch })
+    if (id.startsWith('tmp-')) return
+    const opId = useSocketStore().sendOp(Ops.CHECKLIST_UPDATE, { id, patch })
+    pendingOps.set(opId, { kind: 'mutate' })
   }
 
   function removeChecklist(id: string) {
     const item = checklist.value.find((i) => i.id === id)
     checklist.value = checklist.value.filter((i) => i.id !== id)
+    if (id.startsWith('tmp-')) {
+      cancelPendingAdd(id)
+      return
+    }
     const opId = useSocketStore().sendOp(Ops.CHECKLIST_DELETE, { id })
     if (item) pendingOps.set(opId, { kind: 'deleted', name: item.text })
   }
@@ -836,10 +883,11 @@ export const useTripStore = defineStore('trip', () => {
       const opId = useSocketStore().sendOp(Ops.CHECKLIST_DELETE, { id })
       pendingOps.set(opId, { kind: 'deleted', name: row.text })
     }
-    return { row, wasTemp, insertAt }
+    return { tripId: trip.value?.id ?? '', row, wasTemp, insertAt }
   }
 
   function restoreChecklist(snap: DeletedChecklist) {
+    if (snap.tripId && trip.value?.id !== snap.tripId) return
     const row = snap.row
     if (snap.wasTemp && erasePendingAddTombstone(row.id)) {
       checklist.value = [...checklist.value, row]
@@ -879,11 +927,10 @@ export const useTripStore = defineStore('trip', () => {
 
   /** 拖动结果：发整条有序 id 数组，与 day_reorder 同一套规矩（不发送增量）。 */
   function reorderChecklist(orderedIds: string[]) {
-    // 与 reorderDay 同款守卫：含未落地的乐观行时服务端必然整批拒（数组对不上现有 id 集），
-    // 还误报「清单已被调整」。跳过这次整序，那笔新增落地广播时会用权威 item_ids 重建顺序。
     if (orderedIds.some((id) => id.startsWith('tmp-'))) return
     applyChecklistOrder(orderedIds)
-    useSocketStore().sendOp(Ops.CHECKLIST_REORDER, { item_ids: orderedIds })
+    const opId = useSocketStore().sendOp(Ops.CHECKLIST_REORDER, { item_ids: orderedIds })
+    pendingOps.set(opId, { kind: 'mutate' })
   }
 
   // -- expenses（费用与 AA）--------------------------------------------------------------
@@ -906,7 +953,7 @@ export const useTripStore = defineStore('trip', () => {
     const payerName = restore?.paidByName ?? me.name
     const splits = input.split_ids?.length ? input.split_ids : [payer]
     const now = new Date().toISOString()
-    const tempId = `tmp-${crypto.randomUUID()}`
+    const tempId = `tmp-${safeUuid()}`
     expenses.value.push({
       id: tempId,
       trip_id: trip.value.id,
@@ -938,17 +985,22 @@ export const useTripStore = defineStore('trip', () => {
     const expense = expenses.value.find((e) => e.id === id)
     if (!expense || !Object.keys(patch).length) return
     Object.assign(expense, patch)
-    useSocketStore().sendOp(Ops.EXPENSE_UPDATE, { id, patch })
+    if (id.startsWith('tmp-')) return
+    const opId = useSocketStore().sendOp(Ops.EXPENSE_UPDATE, { id, patch })
+    pendingOps.set(opId, { kind: 'mutate' })
   }
 
   function removeExpense(id: string) {
     const expense = expenses.value.find((e) => e.id === id)
     expenses.value = expenses.value.filter((e) => e.id !== id)
+    if (id.startsWith('tmp-')) {
+      cancelPendingAdd(id)
+      return
+    }
     const opId = useSocketStore().sendOp(Ops.EXPENSE_DELETE, { id })
     if (expense) pendingOps.set(opId, { kind: 'deleted', name: expense.title })
   }
 
-  /** 删一笔账，并回一份够原样放回去的快照（同 deletePlace：临时行只能立墓碑）。 */
   function deleteExpense(id: string): DeletedExpense | null {
     const expense = expenses.value.find((e) => e.id === id)
     if (!expense) return null
@@ -961,17 +1013,11 @@ export const useTripStore = defineStore('trip', () => {
       const opId = useSocketStore().sendOp(Ops.EXPENSE_DELETE, { id })
       pendingOps.set(opId, { kind: 'deleted', name: row.title })
     }
-    return { row, wasTemp }
+    return { tripId: trip.value?.id ?? '', row, wasTemp }
   }
 
-  /**
-   * 撤销一次删账。
-   *
-   * 放回去的是**新的一笔**：标题、金额、分类、付款人、分摊名单都照原样，只有 id 和记账
-   * 时刻是新的——所以它按「最新一笔」排在账本最上面。付款人不能跟着点撤销的人走，
-   * 那才是真的把账改错。
-   */
   function restoreExpense(snap: DeletedExpense) {
+    if (snap.tripId && trip.value?.id !== snap.tripId) return
     const row = snap.row
     if (snap.wasTemp && erasePendingAddTombstone(row.id)) {
       expenses.value = [...expenses.value, row]
@@ -1043,8 +1089,6 @@ export const useTripStore = defineStore('trip', () => {
   let chatSummary: { count: number; names: Set<string> } | null = null
   let chatSummaryToast: number | null = null
 
-  const myClientId = useClientIdentity().client_id
-
   /** 留言按 `pos` 插回原位（撤销删除靠的就是这一条），临时行排在最后。 */
   function insertMessage(message: Message) {
     if (messages.value.some((m) => m.id === message.id)) return
@@ -1053,22 +1097,22 @@ export const useTripStore = defineStore('trip', () => {
     else messages.value.splice(at, 0, message)
   }
 
-  /** 署名现读名册：昵称改了，历史气泡上的名字跟着走。认不出的人只兜一个「同伴」。 */
+  /** 署名走 O(1) participantById，昵称改了历史气泡跟着走。 */
   function authorOf(clientId: string): { name: string; color: string } {
-    const found = participants.value.find((p) => p.client_id === clientId)
+    const found = participantById.value.get(clientId)
     return {
       name: found?.name || '同伴',
       color: found?.color || colorForClient(clientId),
     }
   }
 
-  /** 未读只看「别人说的、比游标新的」：自己那句回声永远不算，`9+` 由界面封顶。 */
-  const chatUnread = computed(
-    () =>
-      messages.value.filter(
-        (m) => m.client_id !== myClientId && !m.id.startsWith('tmp-') && m.pos > readPos.value,
-      ).length,
-  )
+  /** 未读只看「别人说的、比游标新的」（动态读取 getClientId 兼容 4409 换 ID）。 */
+  const chatUnread = computed(() => {
+    const selfId = getClientId()
+    return messages.value.filter(
+      (m) => m.client_id !== selfId && !m.id.startsWith('tmp-') && m.pos > readPos.value,
+    ).length
+  })
 
   function markChatRead() {
     const newest = messages.value.reduce(
@@ -1115,7 +1159,7 @@ export const useTripStore = defineStore('trip', () => {
    * 一回来就全过期了），攒着，等界面切回前台时由 `flushChatSummary()` 补一条汇总。
    */
   function noteIncoming(message: Message) {
-    if (message.client_id === myClientId) return
+    if (message.client_id === getClientId()) return
     if (chatInView.value) {
       markChatRead()
       return
@@ -1169,20 +1213,21 @@ export const useTripStore = defineStore('trip', () => {
     if (!trip.value) return false
     const text = String(input.text ?? '').trim().slice(0, MESSAGE_TEXT_MAX)
     if (!text) return false
-    const refPlaceId = input.ref_place_id || ''
+    // 尚未落地的 tmp-* 地点 id 不允许随留言入库，避免留下断链引用
+    const rawRefPlace = input.ref_place_id || ''
+    const refPlaceId = rawRefPlace.startsWith('tmp-') ? '' : rawRefPlace
     const refDayId = refPlaceId ? '' : input.ref_day_id || ''
     const now = new Date().toISOString()
-    const tempId = `tmp-${crypto.randomUUID()}`
+    const tempId = `tmp-${safeUuid()}`
     const newest = messages.value.reduce((max, m) => Math.max(max, m.pos), 0)
     messages.value.push({
       id: tempId,
       trip_id: trip.value.id,
-      client_id: myClientId,
+      client_id: getClientId(),
       text,
       ref_place_id: refPlaceId,
       ref_day_id: refDayId,
       created_at: now,
-      // 临时行没有 pos：给一个比现存所有行都大的，排序与「原位放回」才不会被它带偏。
       pos: newest + 1,
     })
     const opId = useSocketStore().sendOp(Ops.MESSAGE_ADD, {
@@ -1194,14 +1239,16 @@ export const useTripStore = defineStore('trip', () => {
     return true
   }
 
-  /** 软删一句：本地先收掉，回执到达前它就在别处消失了。只作者删得掉，界面那侧也要挡住入口。 */
   function deleteMessage(id: string): DeletedMessage | null {
     const message = messages.value.find((m) => m.id === id)
-    if (!message || message.client_id !== myClientId) return null
+    if (!message || message.client_id !== getClientId()) return null
     messages.value = messages.value.filter((m) => m.id !== id)
-    const snap: DeletedMessage = { row: { ...message }, wasTemp: id.startsWith('tmp-') }
+    const snap: DeletedMessage = {
+      tripId: trip.value?.id ?? '',
+      row: { ...message },
+      wasTemp: id.startsWith('tmp-'),
+    }
     if (snap.wasTemp) {
-      // 还没落地的那句：给在路上的那笔立个墓碑，回声到达时直接收掉。
       cancelMessageAdd(id)
       return snap
     }
@@ -1216,26 +1263,35 @@ export const useTripStore = defineStore('trip', () => {
     }
   }
 
-  /**
-   * 撤销那次撤回：**回到原来那一格**，不是长回末尾。
-   *
-   * 这是聊天与清单/费用唯一不同的地方——「那家馆子换成早上去吧」指的是它上面那句，
-   * 照抄费用撤销的「放回最新一笔」会把上下文劈开。清单/费用的撤销是「重新记一笔」，
-   * 这里不能那么做：那句的 id 就是它在流里的位置，所以要回服务端把同一行解开。
-   */
-  function restoreMessage(snap: DeletedMessage) {
-    if (snap.wasTemp) {
-      // 那笔还在路上：撤了墓碑，回声到达时照常收下这一行——本地先摆回原位。
-      for (const pending of pendingOps.values()) {
-        if (pending.kind === 'message_add' && pending.tempId === snap.row.id) {
-          pending.cancelled = false
-        }
+  function eraseMessageAddTombstone(tempId: string): boolean {
+    for (const pending of pendingOps.values()) {
+      if (pending.kind === 'message_add' && pending.tempId === tempId) {
+        if (!pending.cancelled) return false
+        pending.cancelled = false
+        return true
       }
-      insertMessage(snap.row)
+    }
+    return false
+  }
+
+  function restoreMessage(snap: DeletedMessage) {
+    if (snap.tripId && trip.value?.id !== snap.tripId) return
+    if (snap.wasTemp) {
+      if (eraseMessageAddTombstone(snap.row.id)) {
+        insertMessage(snap.row)
+      } else {
+        // 墓碑已消费（原消息落地后被补删），重新发送确保消息真实入库
+        sendMessage({
+          text: snap.row.text,
+          ref_place_id: snap.row.ref_place_id,
+          ref_day_id: snap.row.ref_day_id,
+        })
+      }
       return
     }
     insertMessage(snap.row)
-    useSocketStore().sendOp(Ops.MESSAGE_RESTORE, { id: snap.row.id })
+    const opId = useSocketStore().sendOp(Ops.MESSAGE_RESTORE, { id: snap.row.id })
+    pendingOps.set(opId, { kind: 'mutate' })
   }
 
   /** 留言撤回的界面入口：立即删 + 一条带「撤销」的回执（与地点/清单/费用同一把尺子）。 */
@@ -1261,16 +1317,19 @@ export const useTripStore = defineStore('trip', () => {
     dayId: string | null = null,
   ): Promise<void> {
     const id = dayId ?? currentDayId.value
-    if (!id || !trip.value || optimizing.value) return
+    const originTripId = trip.value?.id
+    if (!id || !originTripId || optimizing.value) return
     optimizing.value = true
     opError.value = null
     try {
       const result = await apiFetch<OptimizeResult>(
-        `/api/trips/${trip.value.id}/days/${id}/optimize`,
+        `/api/trips/${originTripId}/days/${id}/optimize`,
         postJson({ cost_model: costModel, apply: true }),
       )
+      if (trip.value?.id !== originTripId) return
       applyOptimizeResult(result)
     } catch (err) {
+      if (trip.value?.id !== originTripId) return
       const e = err as { message?: string; hint?: string }
       opError.value = { message: e?.message ?? '优化失败', hint: e?.hint ?? '', level: 'danger' }
     } finally {
@@ -1282,14 +1341,11 @@ export const useTripStore = defineStore('trip', () => {
     applyOrder(result.day_id, result.place_ids)
     for (const place of result.places ?? []) upsertPlaceIfNewer(place)
     optimizeResult.value = result
-    // The optimize response is authoritative for the day it ran on: seed the schedule
-    // map exactly like a timeline_updated frame, so 结束时间/警告 appear without
-    // waiting for (or depending on) the route_optimized broadcast echo.
     timelines.value = {
       ...timelines.value,
       [result.day_id]: {
         day_id: result.day_id,
-        places: result.places ?? [],
+        places: [],
         end_min: result.end_min ?? 0,
         travel_min: (result.places ?? []).reduce((sum, p) => sum + (p.travel_min_before ?? 0), 0),
         warnings: result.warnings ?? [],
@@ -1339,24 +1395,17 @@ export const useTripStore = defineStore('trip', () => {
     route_optimized: '优化排程',
   }
 
-  const opLog = ref<OpEvent[]>([])
+  const opLog = shallowRef<OpEvent[]>([])
 
-  /**
-   * 台账读到过的最大 seq。**不落盘**：日志每次 welcome 都清空，跨会话游标对着一条空
-   * 日志永远算出「已读」——那只是把一个谎存进 localStorage。与聊天 readPos 的差别就在
-   * 这里：那边有真行才配存盘，这边没有可对的行。
-   */
   const opSeenSeq = ref(0)
-  /** 「最近改动」抽屉在不在屏幕上。看的时候新到的一条直接算读过（与聊天 setChatInView 同一条规矩）。 */
   const opsInView = ref(false)
 
-  /** 未读＝「别人改的、比游标新的」。自己那笔回声的 origin 就是本机 client_id，不算。 */
-  const opUnread = computed(() =>
-    opLog.value.some((e) => e.origin !== myClientId && e.seq > opSeenSeq.value),
-  )
+  const opUnread = computed(() => {
+    const selfId = getClientId()
+    return opLog.value.some((e) => e.origin !== selfId && e.seq > opSeenSeq.value)
+  })
 
   function markOpsSeen() {
-    // 日志新头在前，第 0 条就是最大 seq。
     opSeenSeq.value = opLog.value[0]?.seq ?? 0
   }
 
@@ -1366,7 +1415,7 @@ export const useTripStore = defineStore('trip', () => {
   }
 
   function dayLabel(dayId: string, fallbackIndex?: number): string {
-    const day = days.value.find((d) => d.id === dayId)
+    const day = dayById.value.get(dayId)
     const index = day?.day_index ?? fallbackIndex
     if (index === undefined) return ''
     return `第 ${index + 1} 天`
@@ -1462,6 +1511,7 @@ export const useTripStore = defineStore('trip', () => {
         }
         upsertPlaceIfNewer(place)
         applyOrder(String(data.day_id), data.place_ids as string[])
+        if (optimizeResult.value?.day_id === String(data.day_id)) optimizeResult.value = null
         if (pending?.kind === 'place_add' && pending.restore) {
           applyPlaceRestore(place, pending.restore)
         }
@@ -1477,23 +1527,37 @@ export const useTripStore = defineStore('trip', () => {
         pendingOps.delete(frame.op_id)
         removeLocalRow(String(data.place_id))
         applyOrder(String(data.day_id), data.place_ids as string[])
+        if (optimizeResult.value?.day_id === String(data.day_id)) optimizeResult.value = null
         break
       }
       case 'day_reordered': {
         pendingOps.delete(frame.op_id)
         applyOrder(String(data.day_id), data.place_ids as string[])
+        if (optimizeResult.value?.day_id === String(data.day_id)) optimizeResult.value = null
         break
       }
       case 'day_added': {
         const day = data.day as Day
-        if (!days.value.some((d) => d.id === day.id)) days.value.push(day)
+        if (!dayById.value.has(day.id)) days.value.push(day)
         break
       }
       case 'day_deleted': {
         pendingOps.delete(frame.op_id)
         const removedId = String(data.day_id)
         days.value = days.value.filter((d) => d.id !== removedId)
+        const removedPlaces = new Set(
+          places.value.filter((p) => p.day_id === removedId).map((p) => p.id),
+        )
         places.value = places.value.filter((p) => p.day_id !== removedId)
+        if (selectedPlaceId.value && removedPlaces.has(selectedPlaceId.value)) {
+          selectedPlaceId.value = null
+        }
+        if (optimizeResult.value?.day_id === removedId) optimizeResult.value = null
+        if (removedId in timelines.value) {
+          const next = { ...timelines.value }
+          delete next[removedId]
+          timelines.value = next
+        }
         if (currentDayId.value === removedId) {
           currentDayId.value = days.value[0]?.id ?? null
         }
@@ -1502,17 +1566,21 @@ export const useTripStore = defineStore('trip', () => {
       case 'place_moved': {
         pendingOps.delete(frame.op_id)
         const place = data.place as Place
-        // 权威结果直接覆盖：两天的顺序都由服务端给出。
-        places.value = places.value.filter((p) => p.id !== place.id)
-        places.value.push(place)
+        upsertPlaceIfNewer(place)
         applyOrder(String(data.old_day_id), data.old_place_ids as string[])
         applyOrder(String(data.day_id), data.place_ids as string[])
+        if (
+          optimizeResult.value?.day_id === String(data.old_day_id) ||
+          optimizeResult.value?.day_id === String(data.day_id)
+        ) {
+          optimizeResult.value = null
+        }
         break
       }
       case 'day_updated': {
         const day = data.day as Day
         const index = days.value.findIndex((d) => d.id === day.id)
-        if (index !== -1 && days.value[index].rev <= day.rev) days.value[index] = day
+        if (index !== -1 && days.value[index].rev < day.rev) days.value[index] = day
         break
       }
       case 'trip_updated': {
@@ -1632,10 +1700,15 @@ export const useTripStore = defineStore('trip', () => {
         break
       }
       case 'timeline_updated': {
-        // Follows every schedule-affecting op (and greets a joining client). Rows ride
-        // the normal rev guard -- a dry-run join frame carries equal revs and only
-        // refreshes the day-level numbers below.
-        for (const t of (data.timelines ?? []) as DayTimeline[]) applyTimelineSummary(t)
+        const list = (data.timelines ?? []) as DayTimeline[]
+        if (!list.length) break
+        const nextTimelines = { ...timelines.value }
+        for (const t of list) {
+          for (const place of t.places) upsertPlaceIfNewer(place)
+          // 只存天级摘要，不保留重复 places 副本降低内存与响应开销
+          nextTimelines[t.day_id] = { ...t, places: [] }
+        }
+        timelines.value = nextTimelines
         break
       }
       case 'route_optimized': {
@@ -1713,6 +1786,7 @@ export const useTripStore = defineStore('trip', () => {
       message_too_fast: '说得有点快，稍一下再发',
       message_not_found: '那句话已经不在了',
       message_not_owner: '只能撤回自己说的那句',
+      limit_exceeded: '已达到单趟行程的数量上限',
       op_failed: '服务端处理这一步时出了错，请重试',
     }
     opError.value = {
@@ -1723,6 +1797,17 @@ export const useTripStore = defineStore('trip', () => {
       hint: '',
       level: 'danger',
     }
+  }
+
+  /** 离线队列溢出挤出最旧 op 时调用，回收对应临时行。 */
+  function dropPendingOp(opId: string) {
+    const pending = pendingOps.get(opId)
+    pendingOps.delete(opId)
+    if (!pending) return
+    if (pending.kind === 'place_add') removeLocalRow(pending.tempId)
+    else if (pending.kind === 'checklist_add') dropChecklist(pending.tempIds)
+    else if (pending.kind === 'expense_add') dropExpense(pending.tempId)
+    else if (pending.kind === 'message_add') dropMessage(pending.tempId)
   }
 
   function clearPendingOps() {
@@ -1794,13 +1879,14 @@ export const useTripStore = defineStore('trip', () => {
       string,
       { dayId: string | null; placeId: string | null; dayLabel: string; placeName: string }
     >()
+    const selfId = getClientId()
+    const pMap = placeById.value
+    const dMap = dayById.value
     for (const p of presence.value) {
-      if (p.client_id === getClientId()) continue
-      const place = p.focusing_place_id
-        ? (places.value.find((x) => x.id === p.focusing_place_id) ?? null)
-        : null
+      if (p.client_id === selfId) continue
+      const place = p.focusing_place_id ? (pMap.get(p.focusing_place_id) ?? null) : null
       const dayId = place?.day_id ?? p.current_day_id ?? null
-      const day = dayId ? (days.value.find((d) => d.id === dayId) ?? null) : null
+      const day = dayId ? (dMap.get(dayId) ?? null) : null
       map.set(p.client_id, {
         dayId,
         placeId: place?.id ?? null,
@@ -1822,30 +1908,25 @@ export const useTripStore = defineStore('trip', () => {
     presence.value = presence.value.filter((x) => x.client_id !== clientId)
   }
 
-  /** The colour of whoever added a place (matched by display name) -- markers and
-   * order badges wear it, so the map reads as the group's shared record. */
+  /** 走 O(1) participantByName 索引取添加者颜色。 */
   function creatorColorOf(addedBy: string): string {
     if (!addedBy) return ''
-    return participants.value.find((p) => p.name === addedBy)?.color ?? ''
+    return participantByName.value.get(addedBy)?.color ?? ''
   }
 
   // -- row helpers ---------------------------------------------------------------------
 
-  /** One day's authoritative schedule: rows go through the rev guard, the day-level
-   * numbers (end_min/travel_min/warnings/exact) always land. */
-  function applyTimelineSummary(t: DayTimeline) {
-    for (const place of t.places) upsertPlaceIfNewer(place)
-    timelines.value = { ...timelines.value, [t.day_id]: t }
-  }
-
   /** Server rows win on strictly greater rev; equal rev means we already have it. */
   function upsertPlaceIfNewer(place: Place) {
-    const existing = places.value.find((p) => p.id === place.id)
+    const existing = placeById.value.get(place.id)
     if (!existing) {
       places.value.push(place)
       return
     }
-    if (place.rev > existing.rev) places.value[places.value.indexOf(existing)] = place
+    if (place.rev > existing.rev) {
+      const idx = places.value.indexOf(existing)
+      if (idx !== -1) places.value[idx] = place
+    }
   }
 
   function removeLocalRow(placeId: string) {
@@ -1923,6 +2004,9 @@ export const useTripStore = defineStore('trip', () => {
     optimizing,
     optimizeResult,
     timelines,
+    dayById,
+    placeById,
+    placesByDay,
     currentDay,
     currentPlaces,
     selectedPlace,
@@ -1993,6 +2077,7 @@ export const useTripStore = defineStore('trip', () => {
     presenceOnPlace,
     presenceWhere,
     creatorColorOf,
+    dropPendingOp,
     clearPendingOps,
     applyOrder,
   }

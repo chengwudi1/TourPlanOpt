@@ -88,6 +88,20 @@ function addDays(iso: string, n: number): string {
   return `${first.getFullYear()}-${mm}-${dd}`
 }
 
+/** 一行精炼实时摘要：替代原先两大段说明文，随时告知默认值或当前配置。 */
+const optSummary = computed(() => {
+  if (!hasOptions.value && travelMode.value === 'driving') {
+    return '默认按 1 天 · 每天 09:00 开始 · 驾车计算，创建后均可随时修改。'
+  }
+  const parts: string[] = []
+  if (city.value.trim()) parts.push(city.value.trim())
+  if (startDate.value) parts.push(`${fmtDay(startDate.value)}出发`)
+  parts.push(`${days.value} 天`)
+  parts.push(`每天 ${dayStart.value || DEFAULT_DAY_START} 开始`)
+  parts.push(TRAVEL_MODE_TEXT[travelMode.value])
+  return `当前配置：${parts.join(' · ')}，创建后仍可随时调整。`
+})
+
 /** 成功页那句「建出了什么」——天数用服务端的 day_count，`days` 会被夹取。 */
 const builtLine = computed(() => {
   const trip = created.value
@@ -221,6 +235,7 @@ onBeforeUnmount(() => {
 
 <template>
   <AppModal
+    class="create-dlg"
     :title="created ? '行程已创建' : '开始一段旅行'"
     :sub="created
       ? '将链接分享给同行者，对方打开即可共同编辑'
@@ -252,46 +267,31 @@ onBeforeUnmount(() => {
             id="new-title"
             v-model="title"
             class="input tf__input"
-            placeholder="五一 · 苏州三日游"
+            placeholder="五一 · 苏州三日游（可留空，创建后随时重命名）"
             autocomplete="off"
             maxlength="40"
           />
-          <p class="tiny muted">可留空，创建后可重命名。</p>
         </div>
 
         <div class="opt">
           <div class="opt__head">
             <span class="tf__label">补充信息</span>
-            <span class="tiny muted">全部可留空</span>
+            <span class="tiny muted">全部可选</span>
           </div>
 
-          <div class="opt__row">
-            <MapPin class="ic opt__icon" :size="14" />
-            <label class="opt__label" for="new-city">城市</label>
-            <input
-              id="new-city"
-              v-model="city"
-              class="input opt__input"
-              placeholder="推荐与搜索按该城市展开"
-              autocomplete="off"
-            />
-          </div>
-
-          <div class="opt__grid">
+          <div class="opt__pair opt__pair--city">
             <div class="opt__cell">
-              <label class="opt__label" for="new-start">出发日期</label>
-              <input id="new-start" v-model="startDate" class="input" type="date" />
-            </div>
-            <div class="opt__cell">
-              <label class="opt__label" for="new-time">每日开始</label>
-              <input
-                id="new-time"
-                v-model="dayStart"
-                class="input"
-                type="time"
-                aria-describedby="new-time-hint"
-                @blur="normalizeDayStart"
-              />
+              <label class="opt__label" for="new-city">目的地城市</label>
+              <div class="citybox">
+                <MapPin class="ic citybox__ic" :size="14" />
+                <input
+                  id="new-city"
+                  v-model="city"
+                  class="citybox__input"
+                  placeholder="如：苏州、阿勒泰（选填）"
+                  autocomplete="off"
+                />
+              </div>
             </div>
             <div class="opt__cell">
               <span class="opt__label">行程天数</span>
@@ -305,7 +305,7 @@ onBeforeUnmount(() => {
                 >
                   −
                 </button>
-                <output class="stepper__value" :aria-label="`共 ${days} 天`">{{ days }}</output>
+                <output class="stepper__value" :aria-label="`共 ${days} 天`">{{ days }} 天</output>
                 <button
                   class="stepper__btn"
                   type="button"
@@ -319,9 +319,23 @@ onBeforeUnmount(() => {
             </div>
           </div>
 
-          <p id="new-time-hint" class="tiny muted opt__hint">
-            出发日期决定这些天排在几号；每日开始指第一站开排的时间点，后面各站按路程与停留顺延。
-          </p>
+          <div class="opt__pair opt__pair--time">
+            <div class="opt__cell">
+              <label class="opt__label" for="new-start">出发日期</label>
+              <input id="new-start" v-model="startDate" class="input" type="date" />
+            </div>
+            <div class="opt__cell">
+              <label class="opt__label" for="new-time">每日开始</label>
+              <input
+                id="new-time"
+                v-model="dayStart"
+                class="input"
+                type="time"
+                aria-describedby="new-opt-note"
+                @blur="normalizeDayStart"
+              />
+            </div>
+          </div>
 
           <div class="opt__cell">
             <span class="opt__label">默认交通方式</span>
@@ -347,7 +361,7 @@ onBeforeUnmount(() => {
               </button>
               <div class="poster__side">
                 <p class="tiny muted">
-                  不添加则先用内置的默认封面，行程页里随时可以换。支持 JPEG、PNG 与 WebP，单张不超过 4 MB。
+                  留空则自动匹配内置风貌封面，进入行程后可随时更换。支持 JPG、PNG、WebP，≤ 4 MB。
                 </p>
                 <button v-if="coverBlob" class="btn btn--sm" type="button" @click="clearCover">
                   移除封面
@@ -363,11 +377,7 @@ onBeforeUnmount(() => {
             />
           </div>
 
-          <p class="tiny muted opt__note">
-            {{ hasOptions
-              ? '行程名称、城市与每天的安排都能在行程页改；交通方式与每日开始在「设置」里改，也能跟助手说一声。'
-              : '都留空也行：1 天、每天 09:00 开始、按驾车算路线，日期不填就不给每天排日期。' }}
-          </p>
+          <p id="new-opt-note" class="tiny muted opt__note">{{ optSummary }}</p>
         </div>
 
         <p v-if="error" class="tiny form__err">{{ error }}</p>
@@ -420,25 +430,30 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
+/* 适度放宽创建弹层宽度，避免 date 输入框窄到截断 yyyy/mm/dd */
+:global(.modal__panel.create-dlg) {
+  max-width: 512px;
+}
+
 /* ---------- 表单 ---------- */
 .sheet {
   display: flex;
   flex-direction: column;
   gap: 14px;
-  padding: 0 16px 20px;
+  padding: 0 18px 18px;
 }
 
 .form {
   display: flex;
   flex-direction: column;
-  gap: 16px;
+  gap: 14px;
 }
 
 .tf {
   display: flex;
   flex-direction: column;
   gap: 6px;
-  padding-top: 16px;
+  padding-top: 6px;
 }
 
 .tf__label {
@@ -447,29 +462,26 @@ onBeforeUnmount(() => {
   color: var(--text-2);
 }
 
-/* 标题是这一屏唯一的主角：盒子比别的输入框高半头、字号最大，自动聚焦的光环常落在这里
-   （mock 的 .inp.focus 就是首屏状态），「必填的那个」一眼就认得出。 */
 .tf__input {
-  padding: 11px 13px;
-  font-size: calc(17px * var(--fs-scale));
+  padding: 11px 14px;
+  font-size: calc(16px * var(--fs-scale));
   font-weight: 600;
 }
 .tf__input::placeholder {
-  font-weight: 500;
+  font-size: calc(14px * var(--fs-scale));
+  font-weight: 400;
   color: var(--text-3);
 }
 
-/* 补充信息是一个内凹的浅井：比弹窗玻璃再透一档（--glass 在 --glass-dense 之下），
-   读起来像玻璃上刻进去的一块；底料与其他输入井同一条（井＝标准档玻璃 + 白线 + 内高光）。 */
+/* 补充信息：清爽轻量浅底分区，层次明快 */
 .opt {
   display: flex;
   flex-direction: column;
   gap: 12px;
   padding: 14px;
-  background: var(--glass);
-  border: 1px solid var(--glass-border);
+  background: color-mix(in srgb, var(--surface-2) 68%, transparent);
+  border: 1px solid var(--border);
   border-radius: var(--radius);
-  box-shadow: var(--edge);
 }
 
 .opt__head {
@@ -479,32 +491,16 @@ onBeforeUnmount(() => {
   justify-content: space-between;
 }
 
-.opt__row {
+.opt__pair {
   display: grid;
-  grid-template-columns: auto auto 1fr;
-  gap: 8px;
-  align-items: center;
-}
-
-.opt__icon {
-  color: var(--text-3);
-}
-
-.opt__label {
-  font-size: calc(12px * var(--fs-scale));
-  font-weight: 600;
-  color: var(--text-2);
-  white-space: nowrap;
-}
-
-.opt__input {
-  min-width: 0;
-}
-
-.opt__grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(116px, 1fr));
   gap: 10px;
+  align-items: end;
+}
+.opt__pair--city {
+  grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr);
+}
+.opt__pair--time {
+  grid-template-columns: minmax(0, 1.45fr) minmax(0, 1fr);
 }
 
 .opt__cell {
@@ -514,29 +510,70 @@ onBeforeUnmount(() => {
   min-width: 0;
 }
 
-.opt__grid .input,
-.stepper {
-  width: 100%;
+.opt__label {
+  font-size: calc(12px * var(--fs-scale));
+  font-weight: 600;
+  color: var(--text-2);
+  white-space: nowrap;
 }
 
-.opt__hint {
-  /* 这句是解释上面那一行三格的，得贴回字段下面：负 margin 抵掉 .opt 的 gap。 */
-  margin: -7px 0 0;
+.opt__pair .input,
+.stepper {
+  width: 100%;
+  min-height: 38px;
+}
+
+/* 内嵌图标城市框：外观与 .input 完全对齐 */
+.citybox {
+  display: flex;
+  gap: 7px;
+  align-items: center;
+  min-height: 38px;
+  padding: 0 11px;
+  background: var(--surface);
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius-sm);
+  transition:
+    border-color var(--dur-fast) var(--ease),
+    box-shadow var(--dur-fast) var(--ease);
+}
+.citybox:focus-within {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 14%, transparent);
+}
+.citybox__ic {
+  flex: 0 0 auto;
+  color: var(--text-3);
+}
+.citybox:focus-within .citybox__ic {
+  color: var(--accent);
+}
+.citybox__input {
+  flex: 1 1 auto;
+  min-width: 0;
+  padding: 7px 0;
+  background: transparent;
+  border: 0;
+  outline: none;
+}
+.citybox__input:focus-visible {
+  outline: none;
 }
 
 .opt__note {
   margin: 0;
+  line-height: 1.45;
 }
 
-/* 计数器＝一枚小玻璃片（F 的 .stepper）：加减是两枚灰色圆片，落在玻璃上。 */
+/* 天数步进器：纯白净面 + 细边 */
 .stepper {
   display: grid;
   grid-template-columns: 30px 1fr 30px;
   align-items: center;
-  background: var(--glass);
-  border: 1px solid var(--glass-border);
+  min-height: 38px;
+  background: var(--surface);
+  border: 1px solid var(--hairline);
   border-radius: var(--radius-sm);
-  box-shadow: var(--edge);
 }
 
 .stepper__btn {
@@ -631,8 +668,8 @@ onBeforeUnmount(() => {
   overflow: hidden;
   color: var(--text-2);
   cursor: pointer;
-  background: var(--glass);
-  border: 1px dashed var(--border);
+  background: var(--surface);
+  border: 1px dashed var(--hairline);
   border-radius: var(--radius-sm);
   transition:
     border-color var(--dur-fast) var(--ease),
@@ -693,8 +730,8 @@ onBeforeUnmount(() => {
   flex-direction: column;
   gap: 8px;
   /* 发丝线要贴到抽屉两边，用出血的负 margin 抵消 .sheet 的左右 padding。 */
-  margin-inline: -16px;
-  padding: 12px 16px 4px;
+  margin-inline: -18px;
+  padding: 12px 18px 2px;
   border-top: 1px solid var(--border-faint);
 }
 
@@ -763,10 +800,9 @@ onBeforeUnmount(() => {
   align-items: center;
   margin-top: 6px;
   padding: 4px 4px 4px 12px;
-  background: var(--glass);
-  border: 1px solid var(--glass-border);
+  background: var(--surface-2);
+  border: 1px solid var(--border);
   border-radius: var(--radius-sm);
-  box-shadow: var(--edge);
 }
 
 .done__url {
@@ -790,12 +826,14 @@ onBeforeUnmount(() => {
 }
 
 /* ---------- 手机：抽屉宽度只有 ~390，一切按「装得下手指与完整日期」重排 ---------- */
-@media (max-width: 860px) {
-  /* 116px 的格子里放 16px 字号的原生 date，年份被裁掉一半；一行一格。 */
-  .opt__grid {
-    grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+@media (max-width: 560px) {
+  .opt__pair--city,
+  .opt__pair--time {
+    grid-template-columns: minmax(0, 1fr);
   }
-  /* 长标签（「开始日期与时长」这类）在 nowrap 下把 1fr 列压成 0。 */
+}
+
+@media (max-width: 860px) {
   .opt__label {
     white-space: normal;
   }
@@ -805,7 +843,6 @@ onBeforeUnmount(() => {
   .stepper__btn {
     height: 38px;
   }
-  /* 132px 海报位与右侧文案列在 330px 内容宽里挤成两条省略号——换行，各占整行。 */
   .poster__row {
     flex-wrap: wrap;
   }

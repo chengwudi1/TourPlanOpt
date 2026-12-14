@@ -55,15 +55,19 @@ def fill_schedule(
             arrive = day_start_min
         else:
             raw = travel_minutes[position - 1][position]
-            travel = 0 if raw is None else int(raw)
+            if raw is None:
+                travel = 0
+                result.warnings.append(f"第 {position + 1} 站路段不可达，通行时间暂按 0 分钟估算")
+            else:
+                travel = int(raw)
             arrive = (cursor or 0) + travel
         start = arrive
         locked = locked_times.get(place_id)
         if locked is not None:
             if cursor is not None and locked < arrive:
-                hh, mm = divmod(locked, 60)
                 result.warnings.append(
-                    f"第 {position + 1} 站的固定时间早于预计到达（{hh:02d}:{mm:02d}）"
+                    f"第 {position + 1} 站的固定时间（{format_min(locked)}）"
+                    f"早于预计到达（{format_min(arrive)}）"
                 )
             start = locked
         result.places.append(

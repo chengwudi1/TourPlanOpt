@@ -1,3 +1,11 @@
+<script lang="ts">
+import type { Poi } from '@/types/domain'
+
+// 模块级共享缓存与在途 Promise 映射：多实例同 key 共享同一发请求，不再各自发枪也不死等
+const recoCache = new Map<string, { pois: Poi[]; amapUrl: string }>()
+const recoInFlight = new Map<string, Promise<{ pois: Poi[]; amapUrl: string }>>()
+</script>
+
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue'
 
@@ -12,8 +20,8 @@ import {
 } from '@/components/icons'
 import SegmentedControl, { type SegOption } from '@/components/SegmentedControl.vue'
 import { useTripStore } from '@/stores/trip'
-import type { Poi } from '@/types/domain'
 import { apiFetch } from '@/utils/api'
+import { safeExternalUrl, safeImgUrl } from '@/utils/uuid'
 
 const props = defineProps<{
   city: string
@@ -25,16 +33,6 @@ const props = defineProps<{
 const emit = defineEmits<{ 'update:open': [value: boolean]; setCity: [] }>()
 
 const store = useTripStore()
-
-/** key = 城市:类目:排序:基准点。命中就换数据，不重新打接口；distance 档零配额，
-    换基准点只是本地重排，缓存里躺着的是同一批候选的不同顺序，值得各存一份。
-    活在模块上而不是实例里：候选只属于城市，两个宿主（列表栏、地图浮条）各挂一份实例
-    时同一批结果不该被两边各打一次接口，而实例级的缓存卸载即焚。 */
-const cache = new Map<string, { pois: Poi[]; amapUrl: string }>()
-// 在途去重：缓存要等响应回来才写，同一 key 在那之前能被 watch 的多次触发钻过去
-// （实测挪一次基准点就发出两条一模一样的请求）。配额在服务端有缓存兜着，但这条请求本就不该发。
-// 同样跟着实例之外的键走：甲宿主在飞的那一枪，乙宿主问同一 key 时该等它，不该再发一枪。
-const inFlight = new Set<string>()
 
 type Sort = 'composite' | 'hot' | 'distance'
 
@@ -229,49 +227,51 @@ watch(
   () => [props.city, open.value, category.value, sort.value, basisKey.value] as const,
   async ([city, isOpen]) => {
     if (!city || !isOpen) return
-    // 没有基准点就不发这一枪：服务端只会把综合那批原样退回，顶着「距离」标签的假顺序
-    // 比一条空列表更坏。界面上此时显示的是「挑一个基准点」的提示。
-    if (sort.value === 'distance' && !origin.value) return
+    if (sort.value === 'distance' && !origin.value) {
+      loading.value = false
+      return
+    }
     const key = resultKey.value
-    const hit = cache.get(key)
+    const hit = recoCache.get(key)
     if (hit) {
-      // 早退不等于数据对：pois 里可能还留着上一个 key 的结果，必须拿这份缓存盖回去。
       pois.value = hit.pois
       amapUrl.value = hit.amapUrl
       error.value = null
+      loading.value = false
       return
     }
-    if (inFlight.has(key)) {
-      // 同一键已有一发在飞，它回来就是这份数据：转到加载态等它，别退回旧键的列表装没事。
-      loading.value = true
-      error.value = null
-      return
-    }
-    inFlight.add(key)
+    const asked = sort.value === 'distance' && origin.value !== null
     loading.value = true
     error.value = null
-    // origin 回显是服务端唯一的「我采纳了这个基准点」信号：读不懂或境外坐标会被当作没给。
-    const asked = sort.value === 'distance' && origin.value !== null
-    try {
+    let task = recoInFlight.get(key)
+    if (!task) {
       const params = new URLSearchParams({ city, category: category.value, sort: sort.value })
       if (sort.value === 'distance' && origin.value) {
         const [lng, lat] = origin.value
         params.set('origin', `${lng.toFixed(6)},${lat.toFixed(6)}`)
       }
-      const data = await apiFetch<{
+      task = apiFetch<{
         pois: Poi[]
         amap_url: string
         origin?: [number, number] | null
-      }>(`/api/city/recommendations?${params}`)
-      if (asked && data.origin == null) {
-        // 服务端把读不懂或境外的 origin 当作没给，退回的就是综合顺序——假顺序不配进缓存。
-        throw new Error('这个基准点高德认不出来（境外坐标？）')
-      }
-      // 结果属于它自己那个键，缓存照写；人已经切走时只丢界面，不丢这一份。
-      cache.set(key, { pois: data.pois, amapUrl: data.amap_url })
+      }>(`/api/city/recommendations?${params}`).then((data) => {
+        if (asked && data.origin == null) {
+          throw new Error('这个基准点高德认不出来（境外坐标？）')
+        }
+        const entry = { pois: data.pois, amapUrl: data.amap_url }
+        recoCache.set(key, entry)
+        return entry
+      })
+      recoInFlight.set(key, task)
+      void task.finally(() => {
+        if (recoInFlight.get(key) === task) recoInFlight.delete(key)
+      })
+    }
+    try {
+      const entry = await task
       if (key !== resultKey.value) return
-      pois.value = data.pois
-      amapUrl.value = data.amap_url
+      pois.value = entry.pois
+      amapUrl.value = entry.amapUrl
     } catch (err) {
       if (key !== resultKey.value) return
       const e = err as Error
@@ -280,8 +280,6 @@ watch(
         hint: asked ? '在上方换一个地点当基准' : '稍后再试',
       }
     } finally {
-      inFlight.delete(key)
-      // 只有当前键才有权收 spinner——切走后回来的旧请求不该碰当前的转圈。
       if (key === resultKey.value) loading.value = false
     }
   },
@@ -389,9 +387,9 @@ defineExpose({
         <ul v-else-if="pois.length" class="reco__list">
           <li v-for="poi in pois" :key="poi.id || poi.name" class="reco__item">
             <img
-              v-if="poi.photo"
+              v-if="safeImgUrl(poi.photo)"
               class="reco__photo"
-              :src="poi.photo"
+              :src="safeImgUrl(poi.photo)"
               :alt="`${poi.name} 的照片`"
               loading="lazy"
               referrerpolicy="no-referrer"
@@ -427,11 +425,11 @@ defineExpose({
         <p v-else class="reco__empty tiny muted">当前类目暂无推荐结果，可更换类目或排序方式。</p>
 
         <a
-          v-if="amapUrl"
+          v-if="safeExternalUrl(amapUrl)"
           class="reco__amap tiny"
-          :href="amapUrl"
+          :href="safeExternalUrl(amapUrl)"
           target="_blank"
-          rel="noopener"
+          rel="noopener noreferrer"
         >
           <ExternalLink class="ic" :size="12" /> 在高德地图中查看更多
         </a>

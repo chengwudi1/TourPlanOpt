@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import sqlite3
 import time
 from collections import deque
@@ -30,16 +31,31 @@ from app.amap.errors import AmapAuthError, AmapError
 from app.db.database import get_db
 from app.util.timefmt import now_iso
 
+logger = logging.getLogger("tourplan.weather")
+
 router = APIRouter(prefix="/api/weather", tags=["weather"])
 
 ADCODE_TTL = timedelta(days=30)
 ADCODE_MISS_TTL = timedelta(hours=1)
+ADCODE_UPSTREAM_TTL = timedelta(minutes=5)
 CAST_TTL = timedelta(hours=6)
 CAST_MISS_TTL = timedelta(minutes=5)
+_ADCODE_UPSTREAM_SENTINEL = "__err__"
 
-# 冷缓存被同房间的几个人同时撞开时，只让第一个去打上游，其余等结果。整站一把锁足够：
-# 上游本来就被 client 的令牌桶按秒排过队，这里的串行只挡住「同一座城市同时问三次」。
-_gate = asyncio.Lock()
+# 按键粒度的 single-flight 锁：同城并发只发一枪上游，不同城市互不阻塞。
+_key_locks: dict[tuple[str, int], asyncio.Lock] = {}
+
+
+def _lock_for(key: str) -> asyncio.Lock:
+    lk_key = (key, id(asyncio.get_running_loop()))
+    lock = _key_locks.get(lk_key)
+    if lock is None:
+        if len(_key_locks) > 256:
+            for old_k in [k for k, lk in _key_locks.items() if not lk.locked()][:64]:
+                _key_locks.pop(old_k, None)
+        lock = asyncio.Lock()
+        _key_locks[lk_key] = lock
+    return lock
 
 # 缓存里没有的每一发都是真配额，而这个接口没有鉴权：公网上的扫描器完全可以拿随机
 # 字符串把本服务当成免费的高德代理（每一个新城市名都换一次未命中）。所以未命中另有预算
@@ -83,25 +99,37 @@ async def forecast(city: str = Query(min_length=1, max_length=40)) -> dict:
     }
 
 
+def _decode_adcode_row(row: sqlite3.Row | None) -> tuple[str, bool, str] | None:
+    """区分「查无此城（1 小时负缓存）」与「上游临时错误（5 分钟短负缓存）」。"""
+    if row is None:
+        return None
+    raw = str(row["adcode"] or "")
+    miss_ttl = ADCODE_UPSTREAM_TTL if raw == _ADCODE_UPSTREAM_SENTINEL else ADCODE_MISS_TTL
+    entry = _usable(row, ADCODE_TTL, miss_ttl)
+    if entry is None:
+        return None
+    if raw == _ADCODE_UPSTREAM_SENTINEL:
+        return "", True, "upstream"
+    return raw, True, "" if raw else "not_found"
+
+
 async def _adcode_for(db, city: str) -> tuple[str, bool, str]:
     """(adcode, 是否命中缓存, reason)。adcode 为空串时 reason 说明为什么。"""
     row = await db.fetch_one(
         "SELECT adcode, ok, fetched_at FROM city_adcode_cache WHERE city = ?", (city,)
     )
-    entry = _usable(row, ADCODE_TTL, ADCODE_MISS_TTL)
-    if entry is not None:
-        adcode = str(entry["adcode"])
-        return adcode, True, "" if adcode else "not_found"
+    cached = _decode_adcode_row(row)
+    if cached is not None:
+        return cached
 
-    async with _gate:
+    async with _lock_for(f"adcode:{city}"):
         # 等锁期间别人可能已经把这一格填上了——读的是缓存，不重问上游。
         row = await db.fetch_one(
             "SELECT adcode, ok, fetched_at FROM city_adcode_cache WHERE city = ?", (city,)
         )
-        entry = _usable(row, ADCODE_TTL, ADCODE_MISS_TTL)
-        if entry is not None:
-            adcode = str(entry["adcode"])
-            return adcode, True, "" if adcode else "not_found"
+        cached = _decode_adcode_row(row)
+        if cached is not None:
+            return cached
 
         # 走到这里就是要真打上游了：预算在调用**之前**扣，哪怕这一发随后失败/超时，
         # 配额也确实花掉了，记这一笔不算冤枉。
@@ -115,7 +143,11 @@ async def _adcode_for(db, city: str) -> tuple[str, bool, str]:
             # 改了 .env 重启立刻生效，不必再等一格过期。
             return "", False, "upstream"
         except AmapError:
-            await _put_adcode(db, city, "", 0)
+            # 上游临时抖动写 5 分钟短负缓存（reason=upstream），既不反复打上游又不误冻死 1 小时
+            await _put_adcode(db, city, _ADCODE_UPSTREAM_SENTINEL, 0)
+            return "", False, "upstream"
+        except Exception:  # noqa: BLE001 - 天气降级绝不能打崩行程页
+            logger.exception("adcode 查询异常 city=%s", city)
             return "", False, "upstream"
         await _put_adcode(db, city, adcode, 1 if adcode else 0)
         return adcode, False, "" if adcode else "not_found"
@@ -129,7 +161,7 @@ async def _casts_for(db, adcode: str) -> tuple[list[WeatherCast], bool, str]:
     if entry is not None:
         return _load(entry["payload"]), True, "" if entry["ok"] else "upstream"
 
-    async with _gate:
+    async with _lock_for(f"casts:{adcode}"):
         row = await db.fetch_one(
             "SELECT payload, ok, fetched_at FROM weather_cache WHERE adcode = ?", (adcode,)
         )
@@ -148,6 +180,9 @@ async def _casts_for(db, adcode: str) -> tuple[list[WeatherCast], bool, str]:
         except AmapError:
             await _put_casts(db, adcode, [], 0)
             return [], False, "upstream"
+        except Exception:  # noqa: BLE001
+            logger.exception("weather 查询异常 adcode=%s", adcode)
+            return [], False, "upstream"
         # 空 casts 不是成功：adcode 有效时高德一定给 4 天，给空说明这一格问法不对，
         # 按失败记账（5 分钟后重试），而不是把「今日无天气」冻成 6 小时的事实。
         await _put_casts(db, adcode, casts, 1 if casts else 0)
@@ -155,22 +190,28 @@ async def _casts_for(db, adcode: str) -> tuple[list[WeatherCast], bool, str]:
 
 
 def _usable(row, hit_ttl: timedelta, miss_ttl: timedelta) -> sqlite3.Row | None:
-    """没过期的缓存行原样返回，过期的当作没有。
-
-    fetched_at 全是 now_iso() 写的 UTC 串（同格式同偏移），字典序即时间序，
-    所以这里比字符串而不是解析日期。ok=0 走更短的那档 TTL。
-    """
+    """没过期的缓存行原样返回，过期的或时间字段损坏的当作没有。"""
     if row is None:
         return None
     ttl = hit_ttl if row["ok"] else miss_ttl
-    fetched = datetime.fromisoformat(str(row["fetched_at"]))
+    try:
+        fetched = datetime.fromisoformat(str(row["fetched_at"]))
+        if fetched.tzinfo is None:
+            fetched = fetched.replace(tzinfo=UTC)
+    except (ValueError, TypeError):
+        return None
     if datetime.now(UTC) - fetched > ttl:
         return None
     return row
 
 
 def _load(payload: object) -> list[WeatherCast]:
-    rows = json.loads(str(payload or "[]"))
+    try:
+        rows = json.loads(str(payload or "[]"))
+    except (ValueError, TypeError):
+        return []
+    if not isinstance(rows, list):
+        return []
     return [
         WeatherCast(
             date=str(r.get("date", "")),
@@ -206,7 +247,9 @@ async def _put_casts(db, adcode: str, casts: list[WeatherCast], ok: int) -> None
             """INSERT INTO weather_cache (adcode, payload, ok, fetched_at)
                VALUES (?, ?, ?, ?)
                ON CONFLICT(adcode) DO UPDATE SET
-                   payload = excluded.payload, ok = excluded.ok, fetched_at = excluded.fetched_at""",
+                   payload = excluded.payload,
+                   ok = excluded.ok,
+                   fetched_at = excluded.fetched_at""",
             (
                 adcode,
                 json.dumps([asdict(c) for c in casts], ensure_ascii=False),

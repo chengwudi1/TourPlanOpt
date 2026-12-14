@@ -115,8 +115,8 @@ const health = computed<AmapHealth>(() => {
   return problems.value.length === 0 ? 'good' : 'bad'
 })
 
-/** 面板只在「有问题且没被忽略」或用户主动展开时才出现；健康时一个字都不占。 */
-const showPanel = computed(() => expanded.value || (health.value === 'bad' && !dismissed.value))
+/** 诊断面板改为按需展开（点顶栏地图状态点才弹层），绝不再默认侵占终端用户首屏。 */
+const showPanel = computed(() => expanded.value)
 
 /**
  * @param force 「重新检查」按钮走的口子：忽略会话内的去重，也清掉上次的忽略签名。

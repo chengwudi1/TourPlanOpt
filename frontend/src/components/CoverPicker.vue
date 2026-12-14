@@ -105,7 +105,7 @@ function choose(url: string) {
   <div class="cover">
     <p class="cover__now tiny muted">
       <template v-if="source === 'custom'">当前使用的是自己选的封面。</template>
-      <template v-else>当前使用的是默认封面：按行程从内置的六张里固定挑一张，同行人看到同一张。</template>
+      <template v-else>当前使用的是按目的地气质匹配的默认封面，同行人看到同一张。</template>
     </p>
 
     <SegmentedControl v-model="tab" :options="SOURCE_OPTIONS" label="封面来源" />

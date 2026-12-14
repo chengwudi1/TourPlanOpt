@@ -13,11 +13,13 @@ import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 
 import PetArt from '@/components/pet/PetArt.vue'
 import { petSkin, petSkinVars } from '@/components/pet/skins'
+import { useNarrowView } from '@/composables/useNarrowView'
 import { useAssistantStore } from '@/stores/assistant'
 import { useTripStore } from '@/stores/trip'
 
 const assistant = useAssistantStore()
 const store = useTripStore()
+const narrow = useNarrowView()
 
 const nudged = ref(false)
 const speaking = ref(false)
@@ -85,12 +87,25 @@ watch(
   },
 )
 
+let scrollBound = false
+function syncScrollListener(on: boolean) {
+  if (on === scrollBound) return
+  scrollBound = on
+  if (on) document.addEventListener('scroll', onScroll, { passive: true, capture: true })
+  else {
+    document.removeEventListener('scroll', onScroll, true)
+    tucked.value = false
+  }
+}
+
+watch(narrow, (isNarrow) => syncScrollListener(isNarrow))
+
 onMounted(() => {
   armIdleTimer()
-  document.addEventListener('scroll', onScroll, { passive: true, capture: true })
+  syncScrollListener(narrow.value)
 })
 onBeforeUnmount(() => {
-  document.removeEventListener('scroll', onScroll, true)
+  syncScrollListener(false)
   window.clearTimeout(idleTimer)
   window.clearTimeout(talkTimer)
   window.clearTimeout(tuckTimer)

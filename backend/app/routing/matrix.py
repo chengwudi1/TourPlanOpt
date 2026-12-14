@@ -48,7 +48,11 @@ async def _distance_shared(
     if task is None or task.get_loop() is not loop:
         task = loop.create_task(client.distance(batch, destination, mode))
         _inflight[key] = task
-        task.add_done_callback(lambda _t, k=key, t=task: _inflight.pop(k, None) if _inflight.get(k) is t else None)
+        def _cleanup(_t: asyncio.Task, k=key, t=task) -> None:
+            if _inflight.get(k) is t:
+                _inflight.pop(k, None)
+
+        task.add_done_callback(_cleanup)
     # shield：等待者被断开（客户端跳页/取消）不许掐掉别人正等的那次已付费调用。
     return await asyncio.shield(task)
 
@@ -75,6 +79,18 @@ def _bbox_diagonal_m(nodes: list[Coord]) -> float:
     lats = [n[1] for n in nodes]
     lngs = [n[0] for n in nodes]
     return haversine_m((min(lngs), min(lats)), (max(lngs), max(lats)))
+
+
+def _max_pair_distance_m(nodes: list[Coord]) -> float:
+    """真实最大点对直线距离，避免菱形分布被外接矩形对角线高估 √2 倍而误降级。"""
+    best = 0.0
+    n = len(nodes)
+    for i in range(n):
+        for j in range(i + 1, n):
+            d = haversine_m(nodes[i], nodes[j])
+            if d > best:
+                best = d
+    return best
 
 
 def haversine_seconds_matrix(nodes: list[Coord], travel_mode: TravelMode) -> list[list[int]]:
@@ -121,8 +137,10 @@ async def build_matrix(
     layer, with negative caching for unreachable pairs.
     """
     n = len(nodes)
-    if n < 2:
-        return MatrixResult(seconds=[[0] * max(n, 1)])
+    if n == 0:
+        return MatrixResult(seconds=[], mode_used=str(travel_mode))
+    if n == 1:
+        return MatrixResult(seconds=[[0]], mode_used=str(travel_mode))
     if n > HARD_MAX_N:
         raise ValueError(f"一天最多优化 {HARD_MAX_N} 个地点（当前 {n} 个）")
 
@@ -134,7 +152,7 @@ async def build_matrix(
         return result
 
     # --- walking guard: fail cheap instead of N guaranteed-20800 calls ---------------
-    if travel_mode == TravelMode.WALKING and _bbox_diagonal_m(nodes) > WALKING_MAX_M:
+    if travel_mode == TravelMode.WALKING and _max_pair_distance_m(nodes) > WALKING_MAX_M:
         result.mode_used = "driving"
         result.fallback_from = "walking"
         result.warnings.append(
@@ -266,6 +284,13 @@ async def build_matrix(
         raise failures[0]
     if failures:
         result.warnings.append(f"{len(failures)} 个目的地调用高德失败，已按不可达处理")
+    # 补齐因少返条目或列失败保持为 None 的 unreachable_pairs，避免统计残缺
+    existing_unreach = set(result.unreachable_pairs)
+    for j in range(1, n):
+        for i in range(n):
+            if i != j and result.seconds[i][j] is None and (i, j) not in existing_unreach:
+                result.unreachable_pairs.append((i, j))
+                existing_unreach.add((i, j))
 
     result.api_calls = api_calls
     return result
@@ -285,25 +310,40 @@ async def cached_or_estimate_matrix(
     """
     n = len(nodes)
     if n < 2:
-        return MatrixResult(seconds=[[0] * n for _ in range(n)])
+        return MatrixResult(seconds=[[0] * n for _ in range(n)], mode_used=str(travel_mode))
+
+    effective_mode = travel_mode
+    fallback_from: str | None = None
+    warnings: list[str] = []
+    # 与 build_matrix 共用步行 5km 守卫：降级驾车优化后编辑不再因步行 miss 暴涨
+    if travel_mode == TravelMode.WALKING and _max_pair_distance_m(nodes) > WALKING_MAX_M:
+        effective_mode = TravelMode.DRIVING
+        fallback_from = "walking"
+        warnings.append(
+            "步行模式跨度超过 5 公里，已自动改用驾车估算（高德步行路径不支持超过 5 公里）"
+        )
 
     result = MatrixResult(
-        seconds=[list(row) for row in haversine_seconds_matrix(nodes, travel_mode)],
-        mode_used=str(travel_mode),
+        seconds=[list(row) for row in haversine_seconds_matrix(nodes, effective_mode)],
+        mode_used=str(effective_mode),
+        fallback_from=fallback_from,
+        warnings=warnings,
     )
 
-    amap_mode = AMAP_MODE_BY_TRAVEL[travel_mode]
+    amap_mode = AMAP_MODE_BY_TRAVEL[effective_mode]
     pairs = [(nodes[i], nodes[j]) for j in range(1, n) for i in range(n) if i != j]
-    # The cache rounds to its own 1e5 key space, so resolve hits through the same
-    # round_key rather than re-implementing the scale here.
-    position = {round_key(c): i for i, c in enumerate(nodes)}
-    for key, entry in (await cache.get(pairs, amap_mode)).items():
-        if not entry.ok or entry.duration_s is None:
-            continue
-        # key is (o_lng_r, o_lat_r, d_lng_r, d_lat_r, mode).
-        i, j = position.get(key[:2]), position.get(key[2:4])
-        if i is None or j is None:  # pragma: no cover - same coords, cannot miss
-            continue
-        result.seconds[i][j] = entry.duration_s
-        result.cache_hits += 1
+    cached = await cache.get(pairs, amap_mode)
+    # 按 (i, j) 查缓存，避免两地点坐标取整碰撞导致反查下标丢失缓存或污染对角线
+    rounded = [round_key(c) for c in nodes]
+    for j in range(1, n):
+        dj = rounded[j]
+        for i in range(n):
+            if i == j:
+                continue
+            oi = rounded[i]
+            entry = cached.get((oi[0], oi[1], dj[0], dj[1], amap_mode))
+            if entry is None or not entry.ok or entry.duration_s is None:
+                continue
+            result.seconds[i][j] = entry.duration_s
+            result.cache_hits += 1
     return result

@@ -37,7 +37,6 @@ const assistant = useAssistantStore()
 const feedback = useFeedbackStore()
 const narrow = useNarrowView()
 const reduceMotion = useReduceMotion()
-const selfId = getClientId()
 
 // -- 渲染流 ------------------------------------------------------------------------------
 
@@ -87,24 +86,21 @@ function sameDay(a: Date, b: Date): boolean {
   )
 }
 
-/** 分隔行只有跨出今天才带日期：同一天的对话里反复读「9月19日」是噪音。 */
+/** 分隔行只有跨出今天才带日期；用日历日算昨天消除夏令时 23/25 小时偏移。 */
 function stampOf(iso: string): string {
   const t = timeMs(iso)
   if (!t) return ''
   const d = new Date(t)
   const now = new Date()
   if (sameDay(d, now)) return hhmm(d)
-  if (sameDay(d, new Date(now.getTime() - 24 * 60 * 60 * 1000))) return `昨天 ${hhmm(d)}`
+  const yesterday = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1)
+  if (sameDay(d, yesterday)) return `昨天 ${hhmm(d)}`
   return `${d.getMonth() + 1}月${d.getDate()}日 ${hhmm(d)}`
 }
 
-/**
- * 锚点只存 id，名字现读。认不出来就是那一站已经被删了：降级成一行不可点的说明，
- * 而不是「(未知地点)」——读者要知道的是这句话当初挂着谁，不是这里缺了什么。
- */
 function anchorOf(message: Message): Anchor | null {
   if (message.ref_place_id) {
-    const place = store.places.find((p) => p.id === message.ref_place_id)
+    const place = store.placeById.get(message.ref_place_id)
     return {
       label: place ? place.name : '这一站已不在行程里',
       live: !!place,
@@ -113,7 +109,7 @@ function anchorOf(message: Message): Anchor | null {
     }
   }
   if (message.ref_day_id) {
-    const day = store.days.find((d) => d.id === message.ref_day_id)
+    const day = store.dayById.get(message.ref_day_id)
     return {
       label: day ? `第 ${day.day_index + 1} 天${day.title ? ` · ${day.title}` : ''}` : '这一天已不在行程里',
       live: !!day,
@@ -127,6 +123,7 @@ function anchorOf(message: Message): Anchor | null {
 const flow = computed<(Group | Sep)[]>(() => {
   const rows = [...store.messages].sort((a, b) => a.pos - b.pos)
   const items: (Group | Sep)[] = []
+  const selfId = getClientId()
   let group: Group | null = null
   let lastTime = 0
   for (const row of rows) {
@@ -750,10 +747,10 @@ onBeforeUnmount(clearEcho)
   padding: 4px 10px;
   font-size: calc(12px * var(--fs-scale));
   color: var(--accent-strong);
-  background: var(--glass-dense);
+  background: var(--surface);
   border: 1px solid var(--accent);
   border-radius: var(--radius-pill);
-  box-shadow: var(--shadow-sm);
+  box-shadow: var(--shadow-md);
   cursor: pointer;
   animation: chat-jump var(--dur) var(--ease-pop);
 }

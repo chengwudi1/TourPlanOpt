@@ -1,38 +1,68 @@
 import { onScopeDispose, readonly, ref } from 'vue'
 
 /**
- * 共享时钟：倒计时与「当前时刻」游标都读同一个走针，而不是各自 setInterval。
- *
- * 一个 interval 一份订阅计数，最后一个消费者卸载才清表——首页能同时挂十几张行程卡，
- * 一人一块表会在切到后台时被浏览器成倍节流，读数反而更旧。
+ * 共享时钟：倒计时与「当前时刻」游标共用同节奏定时器。
+ * 切到后台自动停表，切回前台立刻校时续跑，避免后台标签白烧 CPU 与电量。
  */
 interface Clock {
   now: { value: number }
-  timer: ReturnType<typeof setInterval>
+  timer: ReturnType<typeof setInterval> | null
+  intervalMs: number
   subscribers: number
 }
 
 const clocks = new Map<number, Clock>()
+let visBound = false
+
+function startClock(clock: Clock) {
+  if (clock.timer !== null) return
+  if (typeof document !== 'undefined' && document.hidden) return
+  clock.timer = setInterval(() => {
+    clock.now.value = Date.now()
+  }, clock.intervalMs)
+}
+
+function stopClock(clock: Clock) {
+  if (clock.timer === null) return
+  clearInterval(clock.timer)
+  clock.timer = null
+}
+
+function ensureVisibilityHook() {
+  if (visBound || typeof document === 'undefined') return
+  visBound = true
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) {
+      for (const clock of clocks.values()) stopClock(clock)
+    } else {
+      const t = Date.now()
+      for (const clock of clocks.values()) {
+        clock.now.value = t
+        startClock(clock)
+      }
+    }
+  })
+}
 
 export function useNow(intervalMs = 1000) {
+  ensureVisibilityHook()
   let clock = clocks.get(intervalMs)
   if (!clock) {
-    const now = ref(Date.now())
     clock = {
-      now,
+      now: ref(Date.now()),
+      timer: null,
+      intervalMs,
       subscribers: 0,
-      timer: setInterval(() => {
-        now.value = Date.now()
-      }, intervalMs),
     }
     clocks.set(intervalMs, clock)
+    startClock(clock)
   }
   clock.subscribers += 1
   const bound = clock
   onScopeDispose(() => {
     bound.subscribers -= 1
     if (bound.subscribers <= 0) {
-      clearInterval(bound.timer)
+      stopClock(bound)
       clocks.delete(intervalMs)
     }
   })

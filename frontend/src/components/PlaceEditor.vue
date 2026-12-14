@@ -82,8 +82,10 @@ function blurNote() {
 watch(
   () => props.place.duration_min,
   (v) => {
-    duration.value = v
-    if (!durationTyping.value) durationText.value = formatDuration(v)
+    if (!durationTyping.value) {
+      duration.value = v
+      durationText.value = formatDuration(v)
+    }
   },
 )
 watch(
@@ -97,12 +99,17 @@ watch(
 
 let pending: Patch = {}
 let timer: ReturnType<typeof setTimeout> | null = null
-/** 改完时刻/时长之后，`start_min` 要等 `timeline_updated` 才动；等期间的轻标记。 */
 const awaiting = ref(false)
 let awaitingTimer: ReturnType<typeof setTimeout> | null = null
+let unmounted = false
 
 function schedule(patch: Patch) {
   pending = { ...pending, ...patch }
+  // 卸载期间（例如子组件 TimeRail 卸载回调触发）不再开新定时器，立刻同步提交
+  if (unmounted) {
+    flush()
+    return
+  }
   if (!timer) timer = setTimeout(flush, 400)
 }
 
@@ -115,10 +122,9 @@ function flush() {
   const patch = pending
   pending = {}
   emit('patch', props.place, patch)
-  if ('start_min' in patch || 'duration_min' in patch) {
+  if (!unmounted && ('start_min' in patch || 'duration_min' in patch)) {
     awaiting.value = true
     if (awaitingTimer) clearTimeout(awaitingTimer)
-    // 回包丢了（离线队列、被拒）也不能把「重算中」永远挂着。
     awaitingTimer = setTimeout(() => (awaiting.value = false), 4000)
   }
 }
@@ -147,7 +153,14 @@ function done() {
   emit('close')
 }
 
-onBeforeUnmount(flush)
+onBeforeUnmount(() => {
+  unmounted = true
+  if (awaitingTimer) {
+    clearTimeout(awaitingTimer)
+    awaitingTimer = null
+  }
+  flush()
+})
 
 // -- 停留时长 ---------------------------------------------------------------------------
 
@@ -273,7 +286,20 @@ const orderHint = computed(() => {
       />
     </label>
 
-    <div class="edit__flow" :class="{ 'edit__flow--awaiting': awaiting }" :style="{ '--i': 1 }">
+    <div
+      class="edit__flow"
+      :class="{
+        'edit__flow--awaiting': awaiting,
+        'edit__flow--tagged': start !== null || awaiting,
+      }"
+      :style="{ '--i': 1 }"
+    >
+      <div v-if="start !== null || awaiting" class="flow__meta">
+        <span v-if="start !== null" class="flow__pin tiny">
+          <Clock class="ic" :size="10" /> {{ pinnedText }}
+        </span>
+        <span v-else-if="awaiting" class="flow__wait tiny">重算中</span>
+      </div>
       <span
         class="flow__node"
         title="到达时间 = 上一站的结束时间 + 路途时长，由系统推算，不能直接填。"
@@ -286,10 +312,6 @@ const orderHint = computed(() => {
         <b class="flow__v">{{ leaveText }}</b>
         <span class="flow__k tiny">离开 · {{ stayText }}</span>
       </span>
-      <span v-if="start !== null" class="flow__pin tiny">
-        <Clock class="ic" :size="10" /> {{ pinnedText }}
-      </span>
-      <span v-else-if="awaiting" class="flow__wait tiny">重算中</span>
     </div>
 
     <section class="edit__block edit__block--dur" :style="{ '--i': 2 }">
@@ -386,6 +408,7 @@ const orderHint = computed(() => {
         maxlength="2000"
         placeholder="例如：19:00 已订座、周末限流"
         @focus="noteTyping = true"
+        @input="schedule({ note })"
         @blur="blurNote"
       />
     </label>
@@ -464,29 +487,30 @@ const orderHint = computed(() => {
   color: var(--text-faint);
 }
 
-/* 钉住的时刻做成角标，而不是第三格读数：不钉的时候它根本不该占位置。 */
+/* 状态角标作为顶行流式排布，在所有字号下与下方到达/离开读数 0 重叠 */
+.flow__meta {
+  grid-column: 1 / -1;
+  display: flex;
+  justify-content: flex-end;
+  margin-bottom: 2px;
+}
+
 .flow__pin {
-  position: absolute;
-  top: -7px;
-  right: 8px;
   display: inline-flex;
   gap: 3px;
   align-items: center;
-  padding: 1px 6px;
+  padding: 1px 7px;
   color: var(--accent-strong);
   background: var(--accent-soft);
-  border: 1px solid transparent;
+  border: 1px solid color-mix(in srgb, var(--accent) 20%, transparent);
   border-radius: var(--radius-pill);
+  font-weight: 600;
 }
 
-/* 回包期间的读数：虚线 + 降饱和，读起来是「还没算完」而不是「算错了」。 */
 .flow__wait {
-  position: absolute;
-  top: -7px;
-  right: 8px;
-  padding: 1px 6px;
+  padding: 1px 7px;
   color: var(--text-3);
-  background: color-mix(in srgb, var(--glass) 80%, transparent);
+  background: var(--surface);
   border: 1px dashed var(--border);
   border-radius: var(--radius-pill);
 }
@@ -621,9 +645,7 @@ const orderHint = computed(() => {
   align-items: center;
   justify-content: flex-end;
   padding: 8px 0 2px;
-  background: var(--glass-dense);
-  -webkit-backdrop-filter: var(--glass-blur);
-  backdrop-filter: var(--glass-blur);
+  background: var(--surface);
   border-top: 1px solid var(--border-faint);
 }
 

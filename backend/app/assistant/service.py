@@ -8,6 +8,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 
 from app.assistant.apply import apply_intents
@@ -44,7 +45,7 @@ async def parse_utterance(
         )
 
     resolver = Resolver(snapshot, focus_day_id)
-    resolved = await apply_intents(resolver, intents)
+    resolved = await asyncio.wait_for(apply_intents(resolver, intents), timeout=30.0)
     reply = AssistantReply(
         engine=engine,
         actions=resolved.actions,  # type: ignore[arg-type]

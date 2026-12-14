@@ -6,10 +6,13 @@ const store = useTripStore()
 </script>
 
 <template>
-  <div v-if="store.stash.length" class="stash">
+  <section v-if="store.stash.length" class="stash card" aria-label="想去清单">
     <div class="stash__head">
-      <strong class="stash__title"><ShoppingBasket class="ic" :size="14" /> 想去</strong>
-      <span class="tiny muted">还没排进某一天的地点，随时可以排</span>
+      <strong class="stash__title">
+        <ShoppingBasket class="ic" :size="14" /> 想去清单
+        <span class="stash__count tiny">{{ store.stash.length }}</span>
+      </strong>
+      <span class="tiny muted">暂存的备选地点，随时可排入当前天</span>
     </div>
 
     <ul class="stash__list">
@@ -36,9 +39,10 @@ const store = useTripStore()
             <ArrowRight class="ic" :size="13" /> 排进这一天
           </button>
           <button
-            class="btn btn--sm btn--ghost stash__drop"
+            class="iconbtn stash__drop"
             type="button"
             title="从想去移除"
+            aria-label="从想去移除"
             @click="store.stashRemove(item.id)"
           >
             <X :size="14" />
@@ -46,22 +50,44 @@ const store = useTripStore()
         </div>
       </li>
     </ul>
-  </div>
+  </section>
 </template>
 
 <style scoped>
+.stash {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 11px 12px;
+  border-style: dashed;
+  border-color: var(--hairline);
+}
+
 .stash__head {
   display: flex;
-  gap: 8px;
+  flex-wrap: wrap;
+  gap: 6px 10px;
   align-items: baseline;
-  margin-bottom: 8px;
 }
 
 .stash__title {
   display: inline-flex;
   gap: 6px;
   align-items: center;
-  color: var(--warn);
+  font-size: calc(13.5px * var(--fs-scale));
+  color: var(--text);
+}
+.stash__title .ic {
+  color: var(--ember);
+}
+
+.stash__count {
+  padding: 1px 6px;
+  font-size: calc(11px * var(--fs-scale));
+  font-weight: 600;
+  color: var(--ember-deep);
+  background: var(--ember-soft);
+  border-radius: var(--radius-pill);
 }
 
 .stash__list {
@@ -75,12 +101,11 @@ const store = useTripStore()
 
 .stash__item {
   display: flex;
-  gap: 8px;
+  gap: 10px;
   align-items: center;
-  padding: 7px 10px;
-  background: var(--warn-soft);
-  border: 2px dashed var(--warn-border);
-  border-radius: var(--radius-lg);
+  padding: 7px 8px;
+  background: var(--surface-2);
+  border-radius: var(--radius-sm);
 }
 
 .stash__info {
@@ -90,16 +115,20 @@ const store = useTripStore()
 
 .stash__photo {
   flex: 0 0 auto;
-  width: 44px;
-  height: 44px;
+  width: 42px;
+  height: 42px;
   object-fit: cover;
-  border-radius: var(--radius-sm);
-  background: color-mix(in srgb, var(--text) 8%, transparent);
+  border-radius: var(--radius-xs);
+  background: var(--surface-3);
 }
 
 .stash__name {
-  font-size: calc(14px * var(--fs-scale));
+  overflow: hidden;
+  font-size: calc(13.5px * var(--fs-scale));
   font-weight: 600;
+  color: var(--text);
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .stash__addr {
@@ -112,20 +141,26 @@ const store = useTripStore()
   display: flex;
   flex: 0 0 auto;
   gap: 4px;
+  align-items: center;
 }
 
 .stash__drop {
-  padding: 4px 7px;
+  width: 28px;
+  height: 28px;
+  color: var(--text-3);
+}
+.stash__drop:hover {
+  color: var(--danger);
+  background: var(--danger-soft);
 }
 
-/* 手机上「放回行程 / 彻底删除」是这一屏仅有的两个动作，落点要按手指来。 */
 @media (max-width: 860px) {
   .stash__item {
-    min-height: 56px;
+    min-height: 54px;
   }
   .stash__drop {
-    min-height: 34px;
-    padding: 4px 10px;
+    width: 32px;
+    height: 32px;
   }
 }
 </style>

@@ -206,7 +206,9 @@ watch(
 )
 
 /** 收卡片、切天、换端都会在这里卸载：合并窗口没到期就丢弃，等于改了个数没保存。 */
-onBeforeUnmount(flushQueued)
+onBeforeUnmount(() => {
+  flushQueued()
+})
 
 function onKeydown(e: KeyboardEvent) {
   const base = local.value ?? props.autoMin
@@ -522,7 +524,7 @@ const bubble = computed(() => dragging.value || hovered.value || focused.value)
   top: 50%;
   width: 5px;
   height: 5px;
-  background: var(--glass-dense);
+  background: var(--surface);
   border: 1.5px solid var(--text-faint);
   border-radius: 50%;
   transform: translate(-50%, -50%);
@@ -569,7 +571,7 @@ const bubble = computed(() => dragging.value || hovered.value || focused.value)
   height: 18px;
   padding: 0;
   background: var(--accent);
-  border: 2px solid var(--glass-dense);
+  border: 2px solid var(--surface);
   border-radius: 50%;
   box-shadow: var(--shadow-sm);
   transform: translate(-50%, -50%);
@@ -590,7 +592,7 @@ const bubble = computed(() => dragging.value || hovered.value || focused.value)
 
 /* 自动态：空心滑块停在排程算出的时刻上，意思是「这儿还没定，拖一下就归你定」。 */
 .rail__knob--auto {
-  background: var(--glass-dense);
+  background: var(--surface);
   border: 2px dashed var(--accent);
 }
 

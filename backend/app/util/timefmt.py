@@ -43,7 +43,7 @@ def parse_hhmm(text: str) -> int | None:
     if not s or ":" not in s:
         return None
     hh, _, mm = s.partition(":")
-    if not (hh.isdigit() and mm.isdigit()):
+    if not (hh.isascii() and hh.isdigit() and mm.isascii() and mm.isdigit()):
         return None
     hours, mins = int(hh), int(mm)
     if not (0 <= hours <= 23 and 0 <= mins <= 59):

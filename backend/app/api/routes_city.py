@@ -24,8 +24,11 @@ Sorts (发现面板的三档，默认综合):
 
 from __future__ import annotations
 
+import asyncio
 import json
 import sqlite3
+import time
+from collections import deque
 from datetime import UTC, datetime, timedelta
 
 from fastapi import APIRouter, HTTPException, Query, status
@@ -38,6 +41,32 @@ from app.util.coords import Coord, haversine_m, is_in_china
 router = APIRouter(prefix="/api/city", tags=["city"])
 
 CACHE_TTL_HOURS = 24
+_CITY_MISS_WINDOW_S = 60.0
+_CITY_MISS_BUDGET = 30
+_city_misses: deque[float] = deque()
+_city_locks: dict[tuple[str, str, str, int], asyncio.Lock] = {}
+
+
+def _city_lock_for(city: str, category: str, upstream: str) -> asyncio.Lock:
+    key = (city, category, upstream, id(asyncio.get_running_loop()))
+    lock = _city_locks.get(key)
+    if lock is None:
+        if len(_city_locks) > 256:
+            for old_k in [k for k, lk in _city_locks.items() if not lk.locked()][:64]:
+                _city_locks.pop(old_k, None)
+        lock = asyncio.Lock()
+        _city_locks[key] = lock
+    return lock
+
+
+def _city_budget_allows() -> bool:
+    now = time.monotonic()
+    while _city_misses and now - _city_misses[0] > _CITY_MISS_WINDOW_S:
+        _city_misses.popleft()
+    if len(_city_misses) >= _CITY_MISS_BUDGET:
+        return False
+    _city_misses.append(now)
+    return True
 
 CATEGORIES: dict[str, dict[str, str]] = {
     "scenic": {"types": "风景名胜;公园;博物馆", "keywords": ""},
@@ -116,18 +145,29 @@ async def recommendations(
     if cached is not None:
         pois, is_cached = cached, True
     else:
-        page = await get_amap_client().place_text(
-            keyword=spec["keywords"] or None,
-            city=city,
-            page=1,
-            page_size=12,
-            types=spec["types"] or None,
-            sort_rule=UPSTREAM_SORTS[upstream],
-        )
-        # client POIs are dataclasses; normalise through the wire model.
-        pois = [PoiOut.model_validate(poi).model_dump(mode="json") for poi in page.pois]
-        await _cache_put(db, city, category, upstream, pois)
-        is_cached = False
+        async with _city_lock_for(city, category, upstream):
+            cached = await _cache_get(db, city, category, upstream)
+            if cached is not None:
+                pois, is_cached = cached, True
+            else:
+                if not _city_budget_allows():
+                    raise HTTPException(
+                        status.HTTP_429_TOO_MANY_REQUESTS,
+                        "城市推荐查询过于频繁，请稍后再试",
+                    )
+                page = await get_amap_client().place_text(
+                    keyword=spec["keywords"] or None,
+                    city=city,
+                    page=1,
+                    page_size=12,
+                    types=spec["types"] or None,
+                    sort_rule=UPSTREAM_SORTS[upstream],
+                )
+                # client POIs are dataclasses; normalise through the wire model.
+                pois = [PoiOut.model_validate(poi).model_dump(mode="json") for poi in page.pois]
+                if pois:
+                    await _cache_put(db, city, category, upstream, pois)
+                is_cached = False
 
     if point is not None:
         pois = _by_distance(pois, point)
@@ -150,11 +190,17 @@ async def _cache_get(db, city: str, category: str, sort: str) -> list[dict] | No
     )
     if row is None:
         return None
-    fetched = datetime.fromisoformat(row["fetched_at"])
-    age = datetime.now(UTC) - fetched
-    if age > timedelta(hours=CACHE_TTL_HOURS):
+    try:
+        fetched = datetime.fromisoformat(str(row["fetched_at"]))
+        if fetched.tzinfo is None:
+            fetched = fetched.replace(tzinfo=UTC)
+        age = datetime.now(UTC) - fetched
+        if age > timedelta(hours=CACHE_TTL_HOURS):
+            return None
+        parsed = json.loads(str(row["payload"]))
+    except (ValueError, TypeError):
         return None
-    return json.loads(row["payload"])
+    return parsed if isinstance(parsed, list) else None
 
 
 async def _cache_put(db, city: str, category: str, sort: str, payload: list[dict]) -> None:

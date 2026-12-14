@@ -1,66 +1,151 @@
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
 
-import { CalendarDays, CheckCheck, ChevronRight, ListChecks, MapPin, Sparkles, Users, Wallet } from '@/components/icons'
+import {
+  Archive,
+  CalendarDays,
+  Check,
+  CheckCheck,
+  ChevronRight,
+  Clock,
+  Copy,
+  Ellipsis,
+  Link2,
+  ListChecks,
+  MapPin,
+  RotateCcw,
+  Users,
+  Wallet,
+  X,
+} from '@/components/icons'
 import RouteArt from '@/components/RouteArt.vue'
-import { useCountUp } from '@/composables/useCountUp'
-import { useNow } from '@/composables/useNow'
-import type { TripSummary } from '@/types/domain'
+import type { TripStatus, TripSummary } from '@/types/domain'
 import { summaryCover } from '@/utils/builtinCovers'
 import { formatMoney } from '@/utils/money'
-import { formatDateRange, countdownOf, needsWrapUp, parseDateOnly, phaseOf, readinessHints } from '@/utils/tripstatus'
+import {
+  countdownOf,
+  formatDateRange,
+  needsWrapUp,
+  parseDateOnly,
+  phaseOf,
+} from '@/utils/tripstatus'
 import { formatAgo } from '@/utils/time'
+import { safeImgUrl } from '@/utils/uuid'
 
 /**
- * 最近一段旅行的封面卡。版式学 TREK：大图 + 压在图上的大字 + 一条票券式数据带。
- *
- * 数据带回答的是「这趟还差什么」：几天后出发、清单打勾到几件、预算花掉多少。这些字段
- * M18c 之后才真的有人填（新建抽屉一次建 N 天并写 days.date），所以倒计时不是装饰——
- * 没填日期的行程 countdownOf 直接给空串，宁可不显示也不摆一个「?? 天后」。
+ * 首页精选旅程 Hero 卡（Airbnb 杂志编辑版 · 左图右文一体装帧）：
+ * - 封面与编辑信息区融合为同一张纯白画廊大卡，彻底告别「图条分离」与「空壳焦虑」；
+ * - 补齐与 TripCard 对等的完整 `...` 管理菜单与「复制链接」主协同动作，
+ *   确保单行程场景下分享、标记完成、归档、移除一个不缺；
+ * - 仅在 3 天内出发且页面前台可见时启 1s 倒计时，其余时间零秒级定时器开销。
  */
 const props = defineProps<{ trip: TripSummary }>()
 
-const emit = defineEmits<{ open: []; finish: [] }>()
+const emit = defineEmits<{
+  open: []
+  finish: []
+  status: [TripStatus]
+  hide: []
+  copy: []
+}>()
 
 const countdown = computed(() => countdownOf(props.trip.start_date, props.trip.end_date))
 const range = computed(() => formatDateRange(props.trip.start_date, props.trip.end_date))
-/** 与网格卡同一条两档链：自己那张 > 按 trip_id 挑的内置默认那张。 */
-const cover = computed(() => summaryCover(props.trip))
-const hints = computed(() => readinessHints(props.trip))
-const wrapUp = computed(() => needsWrapUp(props.trip.status, phaseOf(props.trip.start_date, props.trip.end_date)))
-const money = computed(() => {
-  const t = props.trip
-  if (!t.budget_cents) return t.spent_cents ? `已花 ${formatMoney(t.spent_cents)}` : '未设预算'
-  return `${formatMoney(t.spent_cents)} / ${formatMoney(t.budget_cents)}`
-})
-const ago = computed(() => {
-  const built = formatAgo(props.trip.created_at)
-  return built ? `建于 ${built}，最近编辑 ${formatAgo(props.trip.updated_at)}` : `最近编辑 ${formatAgo(props.trip.updated_at)}`
-})
-
-// -- 活起来（M26）----------------------------------------------------------------------
-// 数字滚动只在挂载这一次有意义，所以 useCountUp 的底数是 0；之后别人改了数，
-// 它从当前读数接着走，不会每次都从头滚一遍。
-
-const companions = useCountUp(() => props.trip.companion_count)
-const dayNum = useCountUp(() => props.trip.day_count)
-const placeNum = useCountUp(() => props.trip.place_count)
-const checklistDone = useCountUp(() => props.trip.checklist_done)
-const checklistTotal = useCountUp(() => props.trip.checklist_total)
-
-const checklistText = computed(() =>
-  props.trip.checklist_total ? `${checklistDone.value}/${checklistTotal.value}` : '—',
+const cover = computed(() => safeImgUrl(summaryCover(props.trip)))
+const wrapUp = computed(() =>
+  needsWrapUp(props.trip.status, phaseOf(props.trip.start_date, props.trip.end_date)),
 )
 
-const clock = useNow(1000)
-/** 出发胶囊：三天开外「N 天后出发」就够准，秒在那时只是噪声。进了三天就换成分秒递进——
- *  首页唯一会自己动的数字，放在最该被盯着的那一格。 */
-const liveCountdown = computed(() => {
+const subtitleLine = computed(() => {
+  const parts: string[] = []
+  if (range.value) parts.push(range.value)
+  else parts.push('日期未定')
+  if (props.trip.day_count) parts.push(`${props.trip.day_count} 天`)
+  return parts.join(' · ')
+})
+
+const updatedLabel = computed(() => {
+  const upd = formatAgo(props.trip.updated_at)
+  return upd ? `最近编辑 ${upd}` : '刚刚创建'
+})
+
+const checklistStat = computed(() => {
+  const { checklist_done, checklist_total } = props.trip
+  if (!checklist_total) return { value: '未建清单', muted: true, done: false }
+  const all = checklist_done >= checklist_total
+  return {
+    value: `${checklist_done}/${checklist_total} 已备好`,
+    muted: false,
+    done: all,
+  }
+})
+
+const moneyStat = computed(() => {
+  const { budget_cents, spent_cents } = props.trip
+  if (budget_cents) {
+    return {
+      value: `${formatMoney(spent_cents)} / ${formatMoney(budget_cents)}`,
+      muted: false,
+    }
+  }
+  if (spent_cents) {
+    return {
+      value: `已记 ${formatMoney(spent_cents)}`,
+      muted: false,
+    }
+  }
+  return { value: '暂未记账', muted: true }
+})
+
+const placeStat = computed(() => {
+  const n = props.trip.place_count
+  if (!n) return { value: '暂未选点', muted: true }
+  return { value: `${n} 个地点`, muted: false }
+})
+
+const companionStat = computed(() => {
+  const n = props.trip.companion_count || 1
+  return n === 1 ? '1 人规划' : `${n} 位同行`
+})
+
+const gentleTip = computed(() => {
+  if (!props.trip.place_count) return '进入行程后可通过搜索、发现或地图选点快速添加地点'
+  if (!props.trip.checklist_total && !props.trip.budget_cents && !props.trip.spent_cents) {
+    return '行程内支持生成行前清单与多人 AA 记账，链接分享即可共同编辑'
+  }
+  return ''
+})
+
+/* ---------- 3 天内实时倒计时 ---------- */
+
+const needsLiveTick = computed(() => {
   const cd = countdown.value
-  if (cd.phase !== 'upcoming' || cd.days === null || cd.days > 3) return ''
+  return cd.phase === 'upcoming' && cd.days !== null && cd.days <= 3
+})
+
+const nowMs = ref(Date.now())
+let tickTimer: ReturnType<typeof setInterval> | null = null
+
+function syncTimer(active: boolean) {
+  if (tickTimer !== null) {
+    clearInterval(tickTimer)
+    tickTimer = null
+  }
+  if (!active) return
+  nowMs.value = Date.now()
+  tickTimer = setInterval(() => {
+    if (!document.hidden) nowMs.value = Date.now()
+  }, 1000)
+}
+
+watch(needsLiveTick, syncTimer, { immediate: true })
+onBeforeUnmount(() => syncTimer(false))
+
+const liveCountdown = computed(() => {
+  if (!needsLiveTick.value) return ''
   const start = parseDateOnly(props.trip.start_date)
   if (!start) return ''
-  const left = Math.floor((start.getTime() - clock.value) / 1000)
+  const left = Math.floor((start.getTime() - nowMs.value) / 1000)
   if (left <= 0) return ''
   const pad = (n: number) => String(n).padStart(2, '0')
   const d = Math.floor(left / 86400)
@@ -68,241 +153,326 @@ const liveCountdown = computed(() => {
   const hms = `${pad(Math.floor(rest / 3600))}:${pad(Math.floor(rest / 60) % 60)}:${pad(rest % 60)}`
   return d ? `${d} 天 ${hms}` : hms
 })
-const statusText = computed(() =>
-  liveCountdown.value ? `距出发 ${liveCountdown.value}` : countdown.value.label,
-)
+
+/* ---------- 复制按钮瞬时回执 ---------- */
+
+const copied = ref(false)
+let copyTimer: ReturnType<typeof setTimeout> | null = null
+
+function onCopyClick() {
+  emit('copy')
+  copied.value = true
+  if (copyTimer) clearTimeout(copyTimer)
+  copyTimer = setTimeout(() => {
+    copied.value = false
+    copyTimer = null
+  }, 1600)
+}
+
+/* ---------- 操作菜单（与 TripCard 对齐） ---------- */
+
+const menuOpen = ref(false)
+const menuEl = ref<HTMLElement | null>(null)
+const triggerEl = ref<HTMLElement | null>(null)
+const menuPos = ref({ top: 0, left: 0 })
+const MENU_W = 168
+const MENU_ITEM_H = 34
+const MENU_PAD = 16
+
+const menuItems = computed(() => {
+  const status = props.trip.status ?? 'planning'
+  const list: { key: string; label: string; icon: typeof Archive; onClick: () => void; danger?: boolean }[] = []
+  if (status === 'planning') {
+    list.push({ key: 'finish', label: '标记为已完成', icon: CheckCheck, onClick: () => emit('status', 'finished') })
+  } else {
+    list.push({ key: 'reopen', label: '恢复为规划中', icon: RotateCcw, onClick: () => emit('status', 'planning') })
+  }
+  if (status !== 'archived') {
+    list.push({ key: 'archive', label: '归档', icon: Archive, onClick: () => emit('status', 'archived') })
+  }
+  list.push({ key: 'copy', label: '复制分享链接', icon: Copy, onClick: () => onCopyClick() })
+  list.push({ key: 'hide', label: '从首页移除', icon: X, onClick: () => emit('hide'), danger: true })
+  return list
+})
+
+function closeMenu() {
+  menuOpen.value = false
+  document.removeEventListener('pointerdown', onOutside, true)
+  document.removeEventListener('keydown', onKey, true)
+  window.removeEventListener('scroll', closeMenu, true)
+  window.removeEventListener('resize', closeMenu)
+}
+
+function onOutside(evt: Event) {
+  const el = evt.target as Node | null
+  if (el && (menuEl.value?.contains(el) || triggerEl.value?.contains(el))) return
+  closeMenu()
+}
+
+function onKey(evt: KeyboardEvent) {
+  if (evt.key === 'Escape') closeMenu()
+}
+
+function openMenu(evt: MouseEvent) {
+  const rect = (evt.currentTarget as HTMLElement).getBoundingClientRect()
+  const h = MENU_ITEM_H * menuItems.value.length + MENU_PAD
+  const below = rect.bottom + 6
+  menuPos.value = {
+    top: below + h > window.innerHeight ? Math.max(8, rect.top - 6 - h) : below,
+    left: Math.max(8, Math.min(rect.right - MENU_W, window.innerWidth - MENU_W - 8)),
+  }
+  menuOpen.value = true
+  document.addEventListener('pointerdown', onOutside, true)
+  document.addEventListener('keydown', onKey, true)
+  window.addEventListener('scroll', closeMenu, true)
+  window.addEventListener('resize', closeMenu)
+}
+
+function pick(item: { onClick: () => void }) {
+  closeMenu()
+  item.onClick()
+}
+
+onBeforeUnmount(() => {
+  closeMenu()
+  if (copyTimer) clearTimeout(copyTimer)
+})
 </script>
 
 <template>
-  <div class="hero-wrap">
-  <section class="hero" :class="{ 'hero--nophoto': !cover }">
-    <div v-if="cover" class="hero__photo">
-      <img :src="cover" :alt="`${trip.title || '未命名行程'}的封面`" decoding="async" referrerpolicy="no-referrer" />
-    </div>
-    <div v-else class="hero__fallback" aria-hidden="true">
-      <RouteArt />
-    </div>
+  <article class="hero card">
+    <RouterLink
+      class="hero__media"
+      :class="{ 'hero__media--nophoto': !cover }"
+      :to="{ name: 'trip', params: { tripId: trip.id } }"
+    >
+      <img
+        v-if="cover"
+        class="hero__img"
+        :src="cover"
+        :alt="`${trip.title || '未命名行程'}的封面`"
+        decoding="async"
+        fetchpriority="high"
+        referrerpolicy="no-referrer"
+      />
+      <div v-else class="hero__fallback" aria-hidden="true">
+        <RouteArt />
+      </div>
 
-    <div class="hero__inner">
-      <div class="hero__top">
-        <span class="hero__badge">{{ trip.city || '未设置城市' }}</span>
+      <div class="hero__pills">
+        <span class="hero__badge">{{ trip.city || '目的地待定' }}</span>
         <span
-          v-if="statusText"
+          v-if="liveCountdown || countdown.label"
           class="hero__status tiny"
           :class="`hero__status--${countdown.tone}`"
-          >{{ statusText }}</span
         >
-        <span v-else class="hero__status tiny">{{ trip.place_count ? '继续编辑' : '先丢一个地点' }}</span>
+          {{ liveCountdown ? `距出发 ${liveCountdown}` : countdown.label }}
+        </span>
+      </div>
+    </RouterLink>
+
+    <div class="hero__content">
+      <div class="hero__eyebrow">
+        <span class="hero__ago tiny">
+          <Clock class="ic" :size="12" />
+          {{ updatedLabel }}
+        </span>
+        <button
+          ref="triggerEl"
+          class="iconbtn hero__more"
+          type="button"
+          title="更多操作"
+          aria-label="更多操作"
+          aria-haspopup="menu"
+          :aria-expanded="menuOpen"
+          @click="menuOpen ? closeMenu() : openMenu($event)"
+        >
+          <Ellipsis :size="16" />
+        </button>
       </div>
 
-      <h2 class="hero__title">{{ trip.title || '未命名行程' }}</h2>
+      <div class="hero__heading">
+        <h2 class="hero__title">
+          <RouterLink class="hero__title-link" :to="{ name: 'trip', params: { tripId: trip.id } }">
+            {{ trip.title || '未命名行程' }}
+          </RouterLink>
+        </h2>
+        <p class="hero__sub">
+          <CalendarDays class="ic" :size="13" />
+          <span>{{ subtitleLine }}</span>
+        </p>
+      </div>
 
-      <p class="hero__sub tiny">
-        <CalendarDays class="ic" :size="12" />
-        <span>{{ range || '未设置日期' }}</span>
-        <span class="hero__sub-dot">·</span>
-        <span>{{ ago }}</span>
-      </p>
+      <div class="hero__stats">
+        <div class="stat">
+          <span class="stat__k tiny"><Users class="ic" :size="12" /> 旅伴</span>
+          <span class="stat__v">{{ companionStat }}</span>
+        </div>
+        <div class="stat">
+          <span class="stat__k tiny"><MapPin class="ic" :size="12" /> 地点</span>
+          <span class="stat__v" :class="{ 'stat__v--muted': placeStat.muted }">
+            {{ placeStat.value }}
+          </span>
+        </div>
+        <div class="stat">
+          <span class="stat__k tiny"><ListChecks class="ic" :size="12" /> 清单</span>
+          <span
+            class="stat__v"
+            :class="{ 'stat__v--muted': checklistStat.muted, 'stat__v--ok': checklistStat.done }"
+          >
+            {{ checklistStat.value }}
+          </span>
+        </div>
+        <div class="stat">
+          <span class="stat__k tiny"><Wallet class="ic" :size="12" /> 费用</span>
+          <span class="stat__v" :class="{ 'stat__v--muted': moneyStat.muted }" :title="moneyStat.value">
+            {{ moneyStat.value }}
+          </span>
+        </div>
+      </div>
 
-      <p v-if="hints.length" class="hero__hints tiny"><Sparkles class="ic" :size="12" /> {{ hints.join(' · ') }}</p>
+      <p v-if="gentleTip" class="hero__tip tiny">{{ gentleTip }}</p>
 
-      <div class="hero__acts">
-        <button v-if="wrapUp" class="btn btn--sm hero__wrap" type="button" @click="emit('finish')">
+      <div class="hero__actions">
+        <button class="btn btn--primary hero__open" type="button" @click="emit('open')">
+          打开行程 <ChevronRight class="ic" :size="15" />
+        </button>
+        <button class="btn hero__copy" type="button" @click="onCopyClick">
+          <Check v-if="copied" class="ic" :size="14" />
+          <Link2 v-else class="ic" :size="14" />
+          {{ copied ? '已复制' : '复制链接' }}
+        </button>
+        <button v-if="wrapUp" class="btn btn--ghost btn--sm hero__finish" type="button" @click="emit('finish')">
           <CheckCheck class="ic" :size="13" /> 标记完成
         </button>
-        <button class="btn btn--primary hero__open" type="button" @click="emit('open')">
-          打开行程 <ChevronRight class="ic" :size="14" />
-        </button>
       </div>
     </div>
-  </section>
 
-  <!-- 数据带搬到英雄卡外面（F 的 .tiles）：五块糖果瓷砖嵌在照片里会跟画面抢色，
-       落在纸面上才是「票根撕下来排一排」的读法。 -->
-  <div class="tiles">
-    <div class="tile tile--a">
-      <span class="tile__key tiny"><Users class="ic" :size="12" /> 旅伴</span>
-      <strong class="tile__num">{{ companions }}</strong>
-      <span class="tile__unit tiny">{{ trip.companion_count === 1 ? '人' : '位参与者' }}</span>
-    </div>
-    <div class="tile tile--b">
-      <span class="tile__key tiny"><CalendarDays class="ic" :size="12" /> 行程</span>
-      <strong class="tile__num">{{ dayNum }}</strong>
-      <span class="tile__unit tiny">天</span>
-    </div>
-    <div class="tile tile--c">
-      <span class="tile__key tiny"><MapPin class="ic" :size="12" /> 地点</span>
-      <strong class="tile__num">{{ placeNum }}</strong>
-      <span class="tile__unit tiny">个</span>
-    </div>
-    <div class="tile tile--d">
-      <span class="tile__key tiny"><ListChecks class="ic" :size="12" /> 出行清单</span>
-      <strong class="tile__num">{{ checklistText }}</strong>
-      <span class="tile__unit tiny">{{ trip.checklist_total ? '已备好' : '未填写' }}</span>
-    </div>
-    <div class="tile tile--e">
-      <span class="tile__key tiny"><Wallet class="ic" :size="12" /> 费用</span>
-      <strong class="tile__num tile__num--word" :title="money">{{ money }}</strong>
-      <span class="tile__unit tiny">{{ trip.budget_cents ? '已花 / 预算' : '点开行程可设' }}</span>
-    </div>
-  </div>
-  </div>
+    <Teleport to="body">
+      <div
+        v-if="menuOpen"
+        ref="menuEl"
+        class="hero__menu card"
+        role="menu"
+        :style="{ top: `${menuPos.top}px`, left: `${menuPos.left}px` }"
+      >
+        <button
+          v-for="item in menuItems"
+          :key="item.key"
+          class="hero__menu-item"
+          :class="{ 'hero__menu-item--danger': item.danger }"
+          type="button"
+          role="menuitem"
+          @click="pick(item)"
+        >
+          <component :is="item.icon" class="ic" :size="13" /> {{ item.label }}
+        </button>
+      </div>
+    </Teleport>
+  </article>
 </template>
 
 <style scoped>
-/* 英雄卡＝一枚裱进白框的贴纸（F 的 .hero）：30px 级圆角 + 6px 白边。
-   白框是半透的（.55），照片亮部会把它透出来一点，边才不像贴上去的。 */
 .hero {
-  position: relative;
-  isolation: isolate;
+  display: grid;
+  grid-template-columns: minmax(0, 1.32fr) minmax(300px, 1fr);
   overflow: hidden;
-  border: 6px solid rgba(255, 255, 255, 0.55);
   border-radius: var(--radius-xl);
   box-shadow: var(--shadow-md);
+  transition:
+    border-color var(--dur) var(--ease),
+    box-shadow var(--dur) var(--ease);
+}
+.hero:hover {
+  border-color: var(--hairline);
+  box-shadow: var(--shadow-lg);
 }
 
-/* 英雄卡 + 瓷砖带是一整块：英雄卡晚 60ms 入场（--base 由调用方给），瓷砖跟它一起动。 */
-.hero-wrap {
-  display: flex;
-  flex-direction: column;
-  gap: 14px;
+/* ---------- 左：高清画幅摄影区 ---------- */
+.hero__media {
+  position: relative;
+  display: block;
+  min-height: 296px;
+  overflow: hidden;
+  background: var(--surface-2);
+  text-decoration: none;
 }
 
-.hero__photo,
-.hero__fallback {
-  position: absolute;
-  inset: 0;
-  z-index: -2;
-}
-
-/* hover 推进挂在这层容器、呼吸挂在 img 上：同一元素的 animation 会永久压过 transition，
-   两个都写在一起就只剩一个能动。 */
-.hero__photo {
-  transition: transform var(--dur-slow) var(--ease);
-}
-.hero:hover .hero__photo {
-  transform: scale(1.045);
-}
-
-.hero__photo img {
+.hero__img {
+  display: block;
   width: 100%;
   height: 100%;
   object-fit: cover;
-  /* 静止的照片最容易读出「贴图」，一个来回 22s 的缩放漂移慢到不会被注意，但画面活了。
-     keyframes 用全局那份（动效基建），不在这里重复定义。 */
-  animation: ken-burns var(--dur-drift) var(--ease-inout) infinite alternate;
-  transform-origin: 60% 42%;
+  transition: transform 0.55s var(--ease-out);
+}
+.hero:hover .hero__img {
+  transform: scale(1.03);
 }
 
+/* 顶部极轻微压暗，只负责兜住白字胶囊可读性，不污染下方风光主体 */
+.hero__media::after {
+  position: absolute;
+  inset: 0 0 auto 0;
+  height: 84px;
+  content: '';
+  pointer-events: none;
+  background: linear-gradient(180deg, rgba(16, 18, 22, 0.38) 0%, transparent 100%);
+}
+.hero__media--nophoto::after {
+  display: none;
+}
+
+.hero__media--nophoto {
+  background: linear-gradient(145deg, var(--accent-soft) 0%, var(--surface) 60%, var(--surface-2) 100%);
+}
 .hero__fallback {
-  /* 没有封面就不装成有封面：这块是「地图底」，不是「假照片」。所以它跟着主题走——
-     亮色态是浅蓝到纸色的一层淡彩，深色态自己落回夜航蓝；压在上面的是墨色大字，
-     不是白字。原来那四档深色渐变在奶油色的首页上就是一块黑石板，越干净越像漏了底。
-     线本身（含两条入场动画）在 components/RouteArt.vue，这里只决定它压多深。 */
-  color: var(--accent);
-  opacity: 0.5;
-}
-
-/* 文字全在底部那摞内容里，而内容摞的顶端在哪取决于视口和数据带换不换行（实测最矮的
-   照片卡上标题能顶到 17%），所以按百分比找一条正好压在字下面的暗带是靠不住的。
-   做法是整张压暗（配方在 --scrim-hero，与行程页海报头同一个值）：白字在最亮的雪景
-   照片上也够 3:1，照片照样认得出。 */
-.hero::after {
   position: absolute;
   inset: 0;
-  z-index: -1;
-  content: '';
-  background: var(--scrim-hero);
-}
-
-/* -- 没有封面的那一路：淡彩底 + 墨色字，整块留在纸面上，不再是一枚深色石板 ---------- */
-.hero--nophoto {
-  background: linear-gradient(150deg, var(--accent-soft) 0%, var(--bg) 54%, var(--surface-2) 100%);
-}
-
-.hero--nophoto::after {
-  background: none;
-}
-
-/* 照片卡要高，是因为照片要留出被看见的部分；淡彩底留那么多空白就是空。 */
-.hero--nophoto .hero__inner {
-  min-height: clamp(240px, 34vh, 320px);
-}
-
-.hero--nophoto .hero__title {
-  color: var(--ink);
-  text-shadow: none;
-}
-
-.hero--nophoto .hero__sub {
-  color: var(--text-2);
-  text-shadow: none;
-}
-.hero--nophoto .hero__sub .ic {
   color: var(--accent);
+  opacity: 0.35;
 }
 
-.hero--nophoto .hero__hints {
-  color: var(--accent-strong);
-  background: color-mix(in srgb, var(--surface) 74%, transparent);
-}
-.hero--nophoto .hero__hints .ic {
-  color: var(--accent);
-}
-
-/* 倒计时胶囊：照片那套是「实心深底 + 白字」，淡彩底上要换成软底 + 深色字，
-   否则一块棕色贴在浅蓝上，读起来像贴错了卡。 */
-.hero--nophoto .hero__status {
-  color: var(--text);
-  background: var(--surface-3);
-}
-.hero--nophoto .hero__status--soon {
-  color: var(--warn);
-  background: var(--warn-soft);
-}
-.hero--nophoto .hero__status--live {
-  color: var(--ok);
-  background: var(--ok-soft);
-}
-.hero--nophoto .hero__status--past {
-  color: var(--text-2);
-  background: var(--surface-3);
-}
-
-.hero__inner {
-  display: flex;
-  flex-direction: column;
-  gap: 14px;
-  justify-content: flex-end;
-  /* 上面留白给照片，文字统一沉到遮罩的暗部；不写最小高度的话 inner 就是内容高度，
-     大标题会顶到 0.18 的浅遮罩上，等于直接压在原图里最亮的那块天空上。 */
-  min-height: clamp(300px, 46vh, 420px);
-  padding: 18px 18px 18px;
-}
-
-.hero__top {
+.hero__pills {
+  position: absolute;
+  top: 14px;
+  right: 14px;
+  left: 14px;
+  z-index: 1;
   display: flex;
   gap: 8px;
   align-items: center;
+  justify-content: space-between;
+  pointer-events: none;
 }
 
-/* 城市胶囊＝柠黄一块（F 的 .chip.city）：压在照片上，所以两档主题都不反色。 */
 .hero__badge {
-  padding: 3px 10px;
-  font-size: calc(12px * var(--fs-scale));
+  display: inline-flex;
+  align-items: center;
+  height: 28px;
+  padding: 0 12px;
+  font-size: calc(12.5px * var(--fs-scale));
   font-weight: 600;
-  color: var(--city-chip-ink);
-  background: var(--city-chip);
+  color: #ffffff;
+  background: rgba(18, 20, 24, 0.56);
+  -webkit-backdrop-filter: blur(8px);
+  backdrop-filter: blur(8px);
   border-radius: var(--radius-pill);
 }
+.hero__media--nophoto .hero__badge {
+  color: var(--accent-strong);
+  background: var(--surface);
+  border: 1px solid var(--border);
+}
 
-/* 三档实心色走 --photo-*：那组令牌刻意不跟主题反色（照片在深色态也还是那张照片），
-   压在照片上的白字才不会掉到 2:1。 */
 .hero__status {
-  padding: 3px 10px;
+  display: inline-flex;
+  align-items: center;
+  height: 28px;
+  padding: 0 12px;
   margin-left: auto;
+  font-weight: 600;
   font-variant-numeric: tabular-nums;
-  color: #fff;
+  color: #ffffff;
   background: var(--photo-scrim);
   border-radius: var(--radius-pill);
 }
@@ -313,155 +483,213 @@ const statusText = computed(() =>
   background: var(--photo-live);
 }
 .hero__status--past {
-  background: rgba(12, 20, 19, 0.55);
+  background: var(--photo-past);
+}
+
+/* ---------- 右：杂志编辑信息区 ---------- */
+.hero__content {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  min-width: 0;
+  padding: 20px 24px 22px;
+  background: var(--surface);
+}
+
+.hero__eyebrow {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.hero__ago {
+  display: inline-flex;
+  gap: 5px;
+  align-items: center;
+  color: var(--text-3);
+}
+
+.hero__more {
+  width: 30px;
+  height: 30px;
+  margin: -4px -6px -4px auto;
+  border-radius: 50%;
+}
+
+.hero__heading {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
 }
 
 .hero__title {
-  /* 大字是这张卡的主角（F 的 .hero-title 66px/800）：中文落到系统黑体的粗档，
-     拉丁与数字走打包的 Bricolage，两种字面在同一行里排。字距收一点，大字不收会散。
-     遮罩是比例渐变，照片裁切后暗部落在哪没法保证，所以再补一道软投影兜底。 */
-  max-width: 22ch;
+  margin: 0;
   font-family: var(--font-display);
-  font-size: clamp(30px, 4.8vw, 52px);
-  font-weight: 800;
-  line-height: 1.08;
-  letter-spacing: -0.02em;
-  color: #fff;
-  text-shadow: 0 2px 16px rgba(11, 22, 26, 0.4);
-  text-wrap: balance;
+  font-size: clamp(22px, 2.5vw, 30px);
+  font-weight: 700;
+  line-height: 1.22;
+  letter-spacing: var(--ls-display);
+  color: var(--text);
+}
+
+.hero__title-link {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  color: inherit;
+  text-decoration: none;
+  transition: color var(--dur-fast) var(--ease);
+}
+.hero__title-link:hover {
+  color: var(--accent);
 }
 
 .hero__sub {
   display: flex;
-  flex-wrap: wrap;
-  gap: 5px;
+  gap: 6px;
   align-items: center;
   margin: 0;
-  color: rgba(255, 255, 255, 0.86);
-  text-shadow: 0 1px 2px rgba(11, 22, 26, 0.4);
-}
-.hero__sub .ic {
-  color: #a9d3ee;
-}
-.hero__sub-dot {
-  opacity: 0.6;
-}
-
-/* 「还差 2 项清单 · 没设预算」——首页该说的不是「你做得多好」，是「还差什么」。 */
-.hero__hints {
-  display: inline-flex;
-  gap: 5px;
-  align-items: center;
-  align-self: flex-start;
-  padding: 3px 9px;
-  margin: 0;
-  color: #fff;
-  background: rgba(10, 63, 97, 0.66);
-  border-radius: var(--radius-pill);
-}
-.hero__hints .ic {
-  color: #bcdff5;
-}
-
-/* ---------- 数据带：五块糖果瓷砖（F 的 .tiles/.tile） ---------- */
-.tiles {
-  display: grid;
-  grid-template-columns: repeat(5, minmax(0, 1fr));
-  gap: 12px;
-}
-
-/* 瓷砖是实色块，不参与玻璃层——画面里的高饱和只留给它们和果冻按钮。
-   数字是大字档（800 重、26px），糖果墨只需过 3:1，每块的最差值在
-   docs/_fskin-check.mjs 里过过账。 */
-.tile {
-  padding: 12px 14px 10px;
-  border-radius: var(--radius);
-  box-shadow: var(--shadow-md);
-}
-.tile--a {
-  background: var(--candy-1);
-}
-.tile--b {
-  background: var(--candy-2);
-}
-.tile--c {
-  background: var(--candy-3);
-}
-.tile--d {
-  background: var(--candy-4);
-}
-.tile--e {
-  background: var(--candy-5);
-}
-
-.tile__key {
-  display: inline-flex;
-  gap: 4px;
-  align-items: center;
+  font-size: calc(13.5px * var(--fs-scale));
   color: var(--text-2);
 }
 
-.tile__num {
-  display: block;
-  margin-top: 4px;
-  font-family: var(--font-display);
-  font-size: calc(26px * var(--fs-scale));
-  font-weight: 800;
-  font-variant-numeric: tabular-nums;
-  line-height: 1;
-  letter-spacing: -0.02em;
-  color: var(--candy-1-ink);
-}
-.tile--b .tile__num {
-  color: var(--candy-2-ink);
-}
-.tile--c .tile__num {
-  color: var(--candy-3-ink);
-}
-.tile--d .tile__num {
-  color: var(--candy-4-ink);
-}
-.tile--e .tile__num {
-  color: var(--candy-5-ink);
+/* 2×2 紧凑数据微格：每项在同一水平基线，告别「未填写」重复强调 */
+.hero__stats {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
 }
 
-/* 金额是唯一会长的字符串：缩到标签字号，宁可用省略号也不许把这一行撑破。 */
-.tile__num--word {
-  overflow: hidden;
-  font-size: calc(17px * var(--fs-scale));
-  font-weight: 700;
-  white-space: nowrap;
-  text-overflow: ellipsis;
+.stat {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  padding: 9px 12px;
+  background: var(--surface-2);
+  border-radius: var(--radius-sm);
 }
 
-.tile__unit {
-  display: block;
-  margin-top: 3px;
+.stat__k {
+  display: inline-flex;
+  gap: 4px;
+  align-items: center;
+  font-size: calc(11.5px * var(--fs-scale));
   color: var(--text-3);
 }
 
-/* CTA 收在英雄卡右下（F 的 .cta）：实心果冻只留「打开行程」一颗。 */
-.hero__acts {
-  display: flex;
-  gap: 8px;
-  align-items: center;
-  justify-content: flex-end;
-  margin-top: 2px;
+.stat__v {
+  overflow: hidden;
+  font-size: calc(13.5px * var(--fs-scale));
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: var(--text);
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
-.hero__open {
-  padding: 10px 18px;
-  font-size: calc(15px * var(--fs-scale));
+.stat__v--muted {
+  font-weight: 500;
+  color: var(--text-3);
+}
+.stat__v--ok {
+  color: var(--ok);
 }
 
-/* 「回来了但没整理」是旅行产品里最常见的沉默流失，所以这一档给一键而不是让人点进再说。
-   实心留给「打开行程」：一颗卡的左下角出现两个大色块，就等于没有主次。 */
-.hero__wrap .ic {
-  color: var(--ember-deep);
+.hero__tip {
+  margin: -4px 0 0;
+  color: var(--text-3);
+  line-height: 1.5;
+}
+
+.hero__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+  margin-top: auto;
+  padding-top: 2px;
+}
+
+.hero__open {
+  padding: 9px 18px;
+  border-radius: var(--radius-pill);
+}
+
+.hero__copy {
+  padding: 8px 14px;
+  border-radius: var(--radius-pill);
+}
+
+.hero__finish {
+  margin-left: auto;
+}
+
+/* 弹出菜单 */
+.hero__menu {
+  position: fixed;
+  z-index: var(--z-notice);
+  display: flex;
+  flex-direction: column;
+  width: 168px;
+  padding: 4px;
+  box-shadow: var(--shadow-pop);
+  animation: rise-in var(--dur) var(--ease-out) backwards;
+}
+
+.hero__menu-item {
+  display: flex;
+  gap: 7px;
+  align-items: center;
+  padding: 7px 9px;
+  font-size: calc(13px * var(--fs-scale));
+  color: var(--text);
+  text-align: left;
+  background: none;
+  border: 0;
+  border-radius: var(--radius-sm);
+  transition:
+    background var(--dur-fast) var(--ease),
+    color var(--dur-fast) var(--ease);
+}
+.hero__menu-item:hover {
+  background: color-mix(in srgb, var(--text) 8%, transparent);
+}
+.hero__menu-item .ic {
+  color: var(--text-3);
+}
+.hero__menu-item--danger {
+  color: var(--danger);
+}
+.hero__menu-item--danger .ic {
+  color: var(--danger);
 }
 
 @media (max-width: 860px) {
-  .tiles {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
+  .hero {
+    grid-template-columns: minmax(0, 1fr);
+    border-radius: var(--radius-lg);
+  }
+  .hero__media {
+    min-height: 196px;
+    aspect-ratio: 16 / 9;
+  }
+  .hero__content {
+    gap: 12px;
+    padding: 16px 16px 18px;
+  }
+  .hero__open,
+  .hero__copy {
+    flex: 1 1 auto;
+    justify-content: center;
+  }
+  .hero__menu {
+    width: min(180px, calc(100vw - 16px));
+  }
+  .hero__menu-item {
+    min-height: 40px;
+    padding: 8px 9px;
   }
 }
 </style>

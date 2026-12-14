@@ -8,9 +8,10 @@
 export const MIN_PER_DAY = 24 * 60
 
 export function formatMin(minutes: number | null | undefined): string {
-  if (minutes === null || minutes === undefined || minutes < 0) return ''
-  const day = Math.floor(minutes / MIN_PER_DAY)
-  const rem = minutes % MIN_PER_DAY
+  if (minutes === null || minutes === undefined || !Number.isFinite(minutes) || minutes < 0) return ''
+  const m = Math.trunc(minutes)
+  const day = Math.floor(m / MIN_PER_DAY)
+  const rem = m % MIN_PER_DAY
   const hh = String(Math.floor(rem / 60)).padStart(2, '0')
   const mm = String(rem % 60).padStart(2, '0')
   if (day === 0) return `${hh}:${mm}`
@@ -30,7 +31,9 @@ export function formatDuration(minutes: number | null | undefined): string {
 export function parseHHMM(text: string): number | null {
   const s = (text ?? '').trim()
   if (!s.includes(':')) return null
-  const [hh, mm] = s.split(':')
+  const parts = s.split(':')
+  if (parts.length !== 2) return null
+  const [hh, mm] = parts
   if (!/^\d+$/.test(hh) || !/^\d+$/.test(mm)) return null
   const hours = Number(hh)
   const mins = Number(mm)
@@ -49,11 +52,11 @@ export function parseDuration(text: string): number | null {
     .toLowerCase()
     .replace(/\s+/g, '')
   if (!s) return null
-  const both = s.match(/^(\d+(?:\.\d+)?)(?:小时|h|时)(\d+(?:\.\d+)?)(?:分|m)?$/)
+  const both = s.match(/^(\d+(?:\.\d+)?)(?:小时|h|时)(\d+(?:\.\d+)?)(?:分钟|分|m|min)?$/)
   if (both) return Math.round(Number(both[1]) * 60 + Number(both[2]))
   const hours = s.match(/^(\d+(?:\.\d+)?)(?:小时|h|时)$/)
   if (hours) return Math.round(Number(hours[1]) * 60)
-  const mins = s.match(/^(\d+(?:\.\d+)?)(?:分|m|min)$/)
+  const mins = s.match(/^(\d+(?:\.\d+)?)(?:分钟|分|m|min)$/)
   if (mins) return Math.round(Number(mins[1]))
   if (/^\d+(\.\d+)?$/.test(s)) return Math.round(Number(s))
   return null

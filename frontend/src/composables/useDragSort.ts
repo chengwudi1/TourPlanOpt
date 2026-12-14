@@ -59,7 +59,7 @@ const DEFAULTS = {
 
 export function useDragSort(
   container: Ref<HTMLElement | null>,
-  onReorder: (orderedIds: string[]) => void,
+  onReorder: (orderedIds: string[]) => boolean | void,
   onDragging?: (dragging: boolean) => void,
   selectors: DragSortSelectors = {},
 ) {
@@ -144,16 +144,18 @@ export function useDragSort(
         },
         onEnd(evt) {
           onDragging?.(false)
-          const { from, to, oldIndex } = evt
+          const { from, to, oldIndex, oldDraggableIndex } = evt
           const dragged = evt.item
           onHoverList?.(null)
+          // 优先使用 oldDraggableIndex（只计 draggable 项），避免 .leg 腿节点导致复原错位
+          const restoreIdx = oldDraggableIndex ?? oldIndex
 
           if (from !== to) {
             const itemId = idOf(dragged)
             const fromList = listIdOf(from)
             const toList = listIdOf(to)
             const beforeId = nextItemId(dragged)
-            restoreTo(from, dragged, oldIndex)
+            restoreTo(from, dragged, restoreIdx)
             if (itemId && fromList && toList) onTransfer?.(itemId, fromList, toList, beforeId)
             return
           }
@@ -164,7 +166,10 @@ export function useDragSort(
           const { newIndex } = evt
           if (oldIndex === undefined || newIndex === undefined) return
           if (oldIndex === newIndex) return
-          if (ids.length) onReorder(ids)
+          if (ids.length && onReorder(ids) === false) {
+            // 调用方拒绝此次重排（如包含 tmp-* 乐观行）时自动还原 DOM 顺序
+            restoreTo(from, dragged, restoreIdx)
+          }
         },
       })
     },

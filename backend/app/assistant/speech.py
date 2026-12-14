@@ -81,13 +81,28 @@ def _filename_of(raw: str, mime: str) -> str:
     return stem
 
 
+def _is_valid_audio_magic(blob: bytes) -> bool:
+    """检查真实音频容器魔数，防止伪造 Content-Type 上传 HTML/脚本/任意二进制刷付费 ASR。"""
+    if len(blob) < 4:
+        return False
+    if blob.startswith((b"\x1a\x45\xdf\xa3", b"OggS", b"fLaC", b"ID3", b"#!AMR")):
+        return True
+    if blob.startswith(b"RIFF") and len(blob) >= 12 and blob[8:12] == b"WAVE":
+        return True
+    if len(blob) >= 8 and blob[4:8] == b"ftyp":  # MP4 / M4A / AAC
+        return True
+    if blob[0] == 0xFF and (blob[1] & 0xE0) == 0xE0:  # MP3 / AAC ADTS frame sync
+        return True
+    return False
+
+
 _client: httpx.AsyncClient | None = None
 
 
 def _http() -> httpx.AsyncClient:
     global _client
     if _client is None:
-        _client = httpx.AsyncClient(timeout=settings.asr_timeout_s)
+        _client = httpx.AsyncClient(timeout=settings.asr_timeout_s, trust_env=False)
     return _client
 
 
@@ -111,6 +126,8 @@ async def transcribe(blob: bytes, *, filename: str, mime: str) -> str:
             "语音识别缺密钥",
             f"{urlparse(base).hostname or base} 不是本地端点，需要填 ASR_API_KEY。",
         )
+    if not _is_valid_audio_magic(blob):
+        raise AsrError("不是可识别的音频文件", "仅支持 WebM、Ogg、WAV、MP3、M4A、FLAC 录音。")
 
     url = settings.asr_base_url.rstrip("/") + "/audio/transcriptions"
     data: dict[str, str] = {"model": settings.asr_model}
@@ -154,4 +171,7 @@ async def transcribe(blob: bytes, *, filename: str, mime: str) -> str:
     if not isinstance(text, str):
         logger.warning("转写响应缺少 text 字段：%s", str(body)[:200])
         raise AsrError("转写服务没有给出文字", "确认模型名与音频格式（webm/opus 通常可用）。")
-    return text.strip()
+    cleaned = text.strip()
+    if not cleaned:
+        raise AsrError("没有识别出语音内容", "请靠近麦克风重试，或改用文字输入。")
+    return cleaned
